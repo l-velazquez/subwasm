@@ -9,11 +9,11 @@ npm ci
 npm run dev
 ```
 
-Open the local Vite URL in a Chromium-based browser. Choose a video and an `.srt` file, or select **Try a sample** to load the included eight-second landscape video and three captions.
+Open the local Vite URL in a Chromium-based browser. Play the eight-second preview or select **Try a sample** to load its video and three English captions into the editor. You can also add your own files directly.
 
 1. Add a video and one or more `.srt` files using the pickers or drag and drop. Adding more subtitles appends tracks instead of replacing the previous language.
 2. Select each added track, choose its language, give it a label, and adjust its timing independently. Search the full caption track, select a line to seek, and toggle preview subtitles on or off. Selecting a track for preview does not remove any other tracks from export.
-3. Choose an output container and select **Add subtitle tracks & export**. The first export loads FFmpeg and inspects the source’s existing tracks. You can cancel while the engine loads or the video is packaged.
+3. Choose an output container and select **Export video**. The first export loads FFmpeg and inspects the source’s existing tracks. You can cancel while the engine loads or the video is packaged.
 4. Download the completed video. Use your player’s subtitle menu to choose a language or turn subtitles off. The page continues showing the source preview; it does not claim to play the finished file or preview every existing embedded track.
 
 **MKV is the default.** It retains existing supported subtitle codecs (including ASS and image-based tracks), attached fonts, chapters, track metadata, and subtitle defaults. MP4 timed text is converted to SubRip when exporting to MKV because Matroska cannot store `mov_text` directly. Choose a player with Matroska subtitle support, such as VLC.
@@ -22,7 +22,7 @@ Open the local Vite URL in a Chromium-based browser. Choose a video and an `.srt
 
 New language tracks are requested as non-default so they do not override an existing default language. MKV preserves existing default and forced flags, including an all-off default. FFmpeg’s MP4 muxer enables the first subtitle if none is marked default, so MP4 cannot guarantee the same all-off default as MKV. All tracks remain selectable and can be turned off in a compatible player. The player ultimately controls which tracks it displays.
 
-The finished file remains available until you change a video, add/remove/edit a track, change output format, or start over. Changing the preview language or preview visibility does not discard the export. **Start over** clears all files and settings and releases the FFmpeg worker. Loading a sample replaces the current job.
+The finished file remains available until you change a video, add/remove/edit a track, change output format, or start over. Changing the preview language or preview visibility does not discard the export. **Start over** clears all files and settings and releases the FFmpeg worker. The sample becomes available again after you clear your files.
 
 ## Check it
 
@@ -48,7 +48,7 @@ The dependency-free Node tests cover SubRip validation, encoding, formatting nor
 
 The final video is still materialized in WebAssembly memory and copied into a browser Blob. OPFS and `WORKERFS` improve the large-input path, but this is **not** a streaming output muxer and does not guarantee 8 GB+ end-to-end exports. Large outputs can exceed browser memory limits. A custom FFmpeg/WASM output protocol that writes encoded chunks directly to OPFS remains future work.
 
-JSPI is only reported in the browser details; the shipped core uses its worker API. Some input containers can be processed by FFmpeg even when the browser cannot play them in the preview.
+Select **Files stay on your device** below the editor for browser and storage details. JSPI is only reported in these details; the shipped core uses its worker API. Some input containers can be processed by FFmpeg even when the browser cannot play them in the preview.
 
 ## Deploy to GitHub Pages
 
@@ -69,4 +69,11 @@ Open `/subwasm/` on the preview server. The Vite dev and preview servers add cro
 
 ## Assets
 
-The sample landscape is generated for this project. Noto Sans Regular is distributed under the SIL Open Font License; see `public/fonts/LICENSE` and the [Noto font repository](https://github.com/notofonts/noto-fonts).
+The [sample video](public/demo/sunset.mp4) and its [poster](public/demo/sunset.jpg) use an original illustration created with the built-in image generator. The sample includes a synthesized soundtrack and [English subtitles](src/sunset.en.srt). DM Sans is served locally through Fontsource. Noto Sans Regular is distributed under the SIL Open Font License; see `public/fonts/LICENSE` and the [Noto font repository](https://github.com/notofonts/noto-fonts).
+
+<details>
+<summary>Sample illustration prompt</summary>
+
+Create a gorgeous ultra-wide 16:9 cinematic landscape artwork, an original hand-painted 2D animated film background still, full bleed without any text. A lone small traveler in a bright vermilion red jacket, with a small dark hiking backpack, seen from behind on a rocky grassy mountain overlook, windswept short dark hair, looking over a vast sea of clouds and layered indigo blue alpine mountains towards the last light of sunset. Traveler centered at 37% across the frame, head at 39% down the image, feet at 66%, on the left overlooking the vista on the right. Dramatic beautiful towering billowy cumulus clouds, coral pink and apricot on their edges, rich soft periwinkle purple and blue shadow planes. Luminous pale yellow setting sun just above the horizon at 69% across and 50% down, streaks of warm golden light catching the hill. A few distant birds. Rich deep navy shadows in the lower foreground, dark silhouetted alpine grasses and dainty tiny wildflowers, detailed brushwork. The composition should feel open, atmospheric and awe-inspiring. Subtly textured, intricate Japanese anime landscape background painting, sophisticated naturally saturated colors, high production value. A single widescreen image, no panel, no interface or borders, no lettering or captions, no logo, no watermark.
+
+</details>
