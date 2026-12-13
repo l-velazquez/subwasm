@@ -1,6 +1,16 @@
 # Subwasm
 
-Subwasm adds **selectable subtitle language tracks** to a video entirely in the browser. It keeps the existing subtitle tracks and appends each new `.srt` as a separate language. Subtitles can be switched or turned off in a compatible player. Video and audio are copied without re-encoding; subtitles are never burned into the picture. Your media is never uploaded.
+Subwasm adds **selectable subtitle tracks** to a video in your browser. It keeps the existing tracks and adds each `.srt` file as a separate track you can switch on or off in your player. Your video and audio stay on your device and are copied without re-encoding.
+
+## Why I built Subwasm
+
+Why upload gigabytes of video just to add a few kilobytes of subtitles?
+
+That’s what I started wondering when I learned that WebAssembly could run FFmpeg right in a browser. If both files were already on my computer, I wanted to put them together there. I could skip the wait for an upload and keep private videos to myself.
+
+The tricky part was figuring out how to read a large movie a little at a time while keeping the page responsive. I explored the browser’s [Origin Private File System (OPFS)](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system) for local storage and [JavaScript Promise Integration (JSPI)](https://v8.dev/blog/jspi) as a way for WebAssembly to pause while it waits for data.
+
+Today, Subwasm runs FFmpeg in a background worker without JSPI. When available, OPFS and `WORKERFS` let it read the movie from disk in chunks. The [finished video still has to fit in memory](#large-file-boundary).
 
 ## Run it
 
