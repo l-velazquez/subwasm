@@ -57,3 +57,22 @@ export function buildMuxArgs({ videoPath, tracks, sourceStreams, format }) {
   });
   return [...args, `/output.${format}`];
 }
+
+// The 0.12.10 WASM cores can leave FFprobe's exit status at -1 even after
+// writing a complete report. Only accept a fresh, validated stream list.
+export async function probeStreams(ffmpeg, input, options) {
+  const report = `/probe-${crypto.randomUUID()}.json`;
+  try {
+    const code = await ffmpeg.ffprobe(['-v', 'error', '-show_error', ...options, '-of', 'json', input, '-o', report]);
+    if (code !== 0 && code !== -1) throw new Error(`FFprobe exited with code ${code}.`);
+    const info = JSON.parse(await ffmpeg.readFile(report, 'utf8'));
+    if (info?.error || !Array.isArray(info?.streams) || !info.streams.every((stream) => Number.isInteger(stream?.index))) {
+      throw new Error('Missing or incomplete stream data.');
+    }
+    return info;
+  } catch (cause) {
+    throw new Error('Could not verify the video tracks. Try another video or a different output format.', { cause });
+  } finally {
+    try { await ffmpeg.deleteFile(report); } catch { /* No report or the worker was cancelled. */ }
+  }
+}

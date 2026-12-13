@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs } from '../src/media-export.js';
+import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, probeStreams } from '../src/media-export.js';
 
 const tracks = [{ language: 'spa', title: 'Spanish' }, { language: 'jpn', title: 'Japanese' }];
 const sourceStreams = [
@@ -47,4 +47,20 @@ test('guesses common filename language tags and uses unspecified for unknown nam
 test('validates timing independently for every language, including inactive tracks', () => {
   for (const value of ['', ' ', 'bad', '600.1', '-600.1', '0.01', Infinity]) assert.equal(validOffset(value), false, String(value));
   for (const value of ['0', '-600', '600', '0.1', '-0.5', '12.3']) assert.equal(validOffset(value), true, value);
+});
+
+test('accepts valid WASM probe reports with an unset status and rejects incomplete or failed probes', async () => {
+  const valid = { streams: [{ index: 0, codec_type: 'video' }] };
+  const engine = (code, text) => ({
+    ffprobe: async () => code,
+    readFile: async () => text,
+    deleteFile: async () => {},
+  });
+  for (const code of [0, -1]) {
+    assert.deepEqual(await probeStreams(engine(code, JSON.stringify(valid)), 'video.mp4', ['-show_streams']), valid);
+    for (const report of ['', '{', '{}', '{"streams":[{}]}', '{"streams":[],"error":{"code":1}}']) {
+      await assert.rejects(probeStreams(engine(code, report), 'video.mp4', ['-show_streams']), /Could not verify/);
+    }
+  }
+  await assert.rejects(probeStreams(engine(1, JSON.stringify(valid)), 'video.mp4', ['-show_streams']), /Could not verify/);
 });

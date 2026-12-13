@@ -1,25 +1,30 @@
+import '@fontsource-variable/dm-sans/wght.css';
 import './style.css';
+import { bindPlayer } from './player.js';
+import sampleSrt from './sunset.en.srt?raw';
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
 import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, formatTime, serializeSRT } from './subtitles.js';
 import { getTranscriptPage } from './transcript.js';
-import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs } from './media-export.js';
+import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, probeStreams } from './media-export.js';
 
+const sampleURL = `${import.meta.env.BASE_URL}demo/sunset.mp4`;
+const sampleCues = parseSRT(sampleSrt);
 const CORE_VERSION = '0.12.10';
 const CHUNK_SIZE = 8 * 1024 * 1024;
 const MEMORY_FALLBACK_LIMIT = 512 * 1024 * 1024;
 const SESSION_ID = crypto.randomUUID();
 const elements = Object.fromEntries([
   'video-input', 'subtitle-input', 'video-dropzone', 'subtitle-dropzone', 'video-file-state', 'subtitle-file-state',
-  'video-preview', 'preview-stage', 'stage-empty', 'preview-name', 'video-details', 'preview-badge', 'preview-description', 'preview-error',
-  'caption-layer', 'caption-text', 'caption-offset', 'export-format', 'format-help', 'format-chip',
+  'video-preview', 'preview-stage', 'player', 'cc', 'video-details', 'preview-badge', 'preview-error',
+  'caption-layer', 'caption-text', 'caption-offset', 'export-format', 'format-help',
   'cue-summary', 'cue-list', 'output-name', 'process-button', 'process-button-label', 'process-hint',
-  'storage-chip', 'storage-chip-label', 'runtime-summary', 'workspace-status', 'status-text',
+  'runtime-summary', 'workspace-status',
   'processing-overlay', 'processing-title', 'processing-detail', 'progress-track', 'progress-fill', 'progress-label', 'log-label', 'cancel-button',
   'result-card', 'completed-detail', 'download-link', 'clear-button', 'demo-button', 'demo-label', 'toast', 'toast-message', 'toast-close',
-  'preview-demo-button', 'step-files', 'step-style', 'step-export', 'step-files-detail', 'step-style-detail', 'step-export-detail',
-  'caption-search', 'transcript-tools', 'transcript-pagination', 'caption-page-status', 'caption-page-prev', 'caption-page-next',
+  'transcript',
+  'caption-search', 'transcript-pagination', 'caption-page-status', 'caption-page-prev', 'caption-page-next',
   'offset-earlier', 'offset-later', 'offset-reset', 'offset-error',
-  'track-editor', 'track-select', 'track-language', 'track-title', 'remove-track', 'preview-captions', 'existing-track-summary', 'existing-track-list',
+  'track-editor', 'track-select', 'track-language', 'track-title', 'remove-track', 'existing-track-summary', 'existing-track-list',
 ].map((id) => [id.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), document.getElementById(id)]));
 
 const state = {
@@ -47,9 +52,8 @@ function basenameOf(name) { return String(name).replace(/\.[^/.]+$/, '').replace
 function isVideoFile(file) { return file.type.startsWith('video/') || ['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v', '.mpeg', '.mpg', '.ts'].includes(extensionOf(file.name)); }
 
 function setStatus(message, kind = '') {
-  elements.statusText.textContent = message;
-  elements.workspaceStatus.classList.toggle('is-error', kind === 'error');
-  elements.workspaceStatus.classList.toggle('is-success', kind === 'success');
+  elements.workspaceStatus.textContent = message;
+  elements.workspaceStatus.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
 }
 
 function showToast(message) {
@@ -74,13 +78,10 @@ async function prepareStorage() {
     const root = await navigator.storage.getDirectory();
     state.storageRoot = await root.getDirectoryHandle('subtitle-forge', { create: true });
     state.opfsDirectory = await state.storageRoot.getDirectoryHandle(SESSION_ID, { create: true });
-    elements.storageChipLabel.textContent = 'Local disk ready';
     setSignal('signal-opfs', 'ready', 'disk staging ready');
     elements.runtimeSummary.textContent = 'Video is staged in chunks on local disk. The FFmpeg engine loads when you export.';
   } catch {
     state.opfsDirectory = null;
-    elements.storageChip.dataset.state = 'warning';
-    elements.storageChipLabel.textContent = 'Memory fallback';
     setSignal('signal-opfs', 'warning', 'memory fallback');
     elements.runtimeSummary.textContent = 'Local disk staging is unavailable. Files up to 512 MB can use the memory fallback.';
   }
@@ -112,27 +113,27 @@ async function stageFile(file, record, slot, token) {
 }
 
 function updateDropzone(slot) {
+  const zone = elements[`${slot}Dropzone`];
+  const label = zone.querySelector('strong');
+  const detail = zone.querySelector('small');
+  const action = zone.querySelector('.choose-link');
   if (slot === 'subtitle') {
     const count = state.tracks.length;
-    const zone = elements.subtitleDropzone;
     zone.classList.toggle('has-file', count > 0);
-    zone.querySelector('.drop-copy strong').textContent = count ? `${count} subtitle ${count === 1 ? 'track' : 'tracks'} added` : 'Add subtitle languages';
-    zone.querySelector('.drop-copy small').textContent = 'Add one or more .srt files · existing tracks stay';
-    zone.querySelector('.choose-link').textContent = count ? 'Add more ↗' : 'Browse ↗';
-    elements.subtitleFileState.textContent = state.validating.subtitle ? 'Checking subtitle files…' : count ? 'Choose a track below to label its language.' : '';
+    label.textContent = count ? `${count} subtitle ${count === 1 ? 'track' : 'tracks'}` : 'Drop subtitles here or';
+    detail.textContent = count ? 'All tracks will be exported' : 'One or more SRT files';
+    action.textContent = count ? 'Add more' : 'browse';
+    elements.subtitleFileState.textContent = state.validating.subtitle ? 'Checking files…' : '';
     return;
   }
-  const record = state[slot];
-  const zone = elements[`${slot}Dropzone`];
-  const copy = zone.querySelector('.drop-copy');
-  zone.classList.toggle('has-file', record?.phase === 'ready');
-  zone.classList.toggle('is-staging', record?.phase === 'staging');
-  zone.querySelector('.choose-link').textContent = record ? 'Replace ↗' : 'Browse ↗';
-  copy.querySelector('strong').textContent = record?.originalName || (slot === 'video' ? 'Drop your video here' : 'Drop your subtitles here');
-  copy.querySelector('small').textContent = record ? `${formatBytes(record.size)} · ${record.sourceLabel}`
-    : slot === 'video' ? 'MP4, MOV, MKV, WebM & more' : 'SubRip file (.srt)';
-  elements[`${slot}FileState`].textContent = !record ? '' : record.phase === 'staging' ? `Preparing ${Math.round(record.progress * 100)}%`
-    : record.phase === 'ready' ? slot === 'subtitle' ? `${state.cues.length} captions · ready ✓` : 'Ready ✓' : 'Could not prepare · replace to retry';
+  const record = state.video;
+  zone.classList.toggle('has-file', Boolean(record));
+  label.textContent = record?.originalName || 'Drop video here or';
+  label.title = record?.originalName || '';
+  action.textContent = record ? 'Replace' : 'browse';
+  detail.textContent = record ? formatBytes(record.size) : 'MP4, MOV, MKV, WebM & more';
+  elements.videoFileState.textContent = record?.phase === 'staging' ? `Preparing ${Math.round(record.progress * 100)}%`
+    : record?.phase === 'error' ? 'Could not prepare. Replace to retry.' : '';
 }
 
 function invalidateOutput() {
@@ -145,23 +146,22 @@ function invalidateOutput() {
 }
 
 function loadSourcePreview() {
+  const video = elements.videoPreview;
   elements.previewError.hidden = true;
-  elements.previewBadge.textContent = 'SOURCE PREVIEW';
-  elements.previewDescription.textContent = 'Preview an added language here. Subtitle appearance in the exported file is controlled by your player.';
-  elements.stageEmpty.hidden = Boolean(state.video);
-  elements.previewStage.classList.toggle('has-video', Boolean(state.video));
+  elements.previewBadge.hidden = Boolean(state.video);
+  elements.videoDetails.hidden = !state.video;
+  elements.videoDetails.textContent = '';
   if (state.previewURL) URL.revokeObjectURL(state.previewURL);
   state.previewURL = state.video ? URL.createObjectURL(state.video.original) : null;
-  if (state.previewURL) elements.videoPreview.src = state.previewURL;
-  else elements.videoPreview.removeAttribute('src');
-  elements.videoPreview.load();
-  elements.videoDetails.textContent = 'Source resolution preserved';
-  state.activeCues = '';
+  video.poster = state.video ? '' : `${import.meta.env.BASE_URL}demo/sunset.jpg`;
+  video.src = state.previewURL || sampleURL;
+  state.activeCues = null;
   updateCaption();
 }
 
 function updateOutputName() {
   const name = `${basenameOf(state.video?.originalName || 'video')}-subtitled.${state.settings.format}`;
+  elements.outputName.hidden = !state.video;
   elements.outputName.textContent = name;
   elements.outputName.title = name;
   return name;
@@ -181,25 +181,22 @@ function syncControls() {
   elements.offsetLater.disabled = locked || !subtitleReady || !validTiming || Number(elements.captionOffset.value) >= 600;
   elements.offsetReset.disabled = locked || !subtitleReady || (validTiming && Number(elements.captionOffset.value) === 0);
   for (const field of [elements.trackSelect, elements.trackLanguage, elements.trackTitle, elements.removeTrack]) field.disabled = locked || !subtitleReady;
-  elements.previewCaptions.disabled = state.processing || !subtitleReady;
-  elements.trackEditor.hidden = !subtitleReady;
+  elements.cc.disabled = locked || (Boolean(state.video) && !subtitleReady);
+  elements.trackEditor.hidden = elements.transcript.hidden = !subtitleReady;
   elements.captionSearch.disabled = state.processing;
-  elements.previewDemoButton.disabled = state.processing || state.demoLoading || state.saving;
-  elements.previewDemoButton.lastChild.textContent = state.demoLoading ? ' Loading sample…' : ' Try the sample video';
-  const currentStep = !videoReady || !subtitleReady ? 0 : state.processing || state.outputURL ? 2 : 1;
-  [elements.stepFiles, elements.stepStyle, elements.stepExport].forEach((step, index) => {
-    step.dataset.state = index < currentStep || (index === 2 && state.outputURL) ? 'complete' : index === currentStep ? 'current' : 'pending';
-    if (index === currentStep) step.setAttribute('aria-current', 'step');
-    else step.removeAttribute('aria-current');
-  });
-  elements.stepFilesDetail.textContent = videoReady && subtitleReady ? `${state.tracks.length} new language tracks ready` : videoReady ? 'Add your .srt subtitles' : subtitleReady ? 'Add your video' : 'Video + .srt language tracks';
-  elements.stepStyleDetail.textContent = !tracksValid || !validTiming ? 'Check track timing' : state.processing || state.outputURL ? 'Languages and timing applied' : 'Label languages and check timing';
-  elements.stepExportDetail.textContent = state.processing ? 'Adding subtitle tracks…' : state.outputURL ? 'Your video is ready to save' : 'Save with selectable subtitles';
+  elements.player.hidden = state.processing || !elements.previewError.hidden;
+  elements.processButton.hidden = Boolean(state.outputURL);
   elements.processButton.disabled = !ready || state.processing || state.demoLoading || state.saving || validating;
-  elements.processButton.classList.toggle('is-processing', state.processing);
-  elements.processButtonLabel.textContent = state.processing ? 'Exporting on your device…' : validating ? 'Checking your files…' : ready ? 'Add subtitle tracks & export' : !videoReady && !subtitleReady ? 'Add your files to continue' : !videoReady ? 'Add a video to continue' : !subtitleReady ? 'Add subtitles to continue' : 'Check subtitle track timing';
-  elements.processHint.textContent = state.processing ? 'Keep this tab open while your video exports.' : !videoReady || !subtitleReady ? 'Add a video and one or more .srt subtitle files.' : !validTiming || !tracksValid ? 'Each track needs valid timing and at least one caption after time zero. Check each track above.' : 'Existing subtitles are kept. New languages are added as selectable tracks.';
-  elements.clearButton.disabled = state.processing || state.saving || (!state.video && !state.subtitle && !state.demoLoading && !validating);
+  elements.processButtonLabel.textContent = state.processing ? 'Exporting…' : validating ? 'Checking files…' : 'Export video';
+  elements.processHint.textContent = state.processing ? 'Keep this tab open while your video exports.'
+    : !videoReady || !subtitleReady ? 'Add a video and one or more SRT files to export.'
+    : !validTiming || !tracksValid ? 'Check the timing of each track. At least one caption per track must end after time zero.'
+    : 'Export all subtitle tracks with the original video and audio.';
+  elements.processHint.classList.toggle('sr-only', !videoReady || !subtitleReady || (validTiming && tracksValid));
+  elements.processButton.title = elements.processHint.textContent;
+  elements.clearButton.hidden = state.demoLoading || (!state.video && !subtitleReady && !validating);
+  elements.clearButton.disabled = locked;
+  elements.demoButton.hidden = !elements.clearButton.hidden;
   elements.demoButton.disabled = state.processing || state.demoLoading || state.saving;
   elements.videoInput.disabled = state.processing || state.demoLoading || state.saving;
   elements.subtitleInput.disabled = state.processing || state.demoLoading || state.saving || state.validating.subtitle;
@@ -207,14 +204,11 @@ function syncControls() {
   elements.subtitleDropzone.setAttribute('aria-disabled', String(elements.subtitleInput.disabled));
   elements.captionOffset.disabled = locked || !subtitleReady;
   elements.exportFormat.disabled = locked;
-  elements.formatChip.textContent = state.settings.format.toUpperCase();
   elements.formatHelp.textContent = state.settings.format === 'mkv' ? 'MKV keeps existing subtitle formats and fonts. Play it in VLC or another player with subtitle selection.' : 'MP4 converts text subtitles to selectable timed text. Image-based subtitles need MKV. Source video and audio must be MP4-compatible.';
   elements.downloadLink.setAttribute('aria-disabled', String(state.saving));
   for (const button of elements.cueList.querySelectorAll('button')) button.disabled = state.processing || !state.video;
   elements.captionPagePrev.disabled = state.processing || state.transcriptPage === 0;
   elements.captionPageNext.disabled = state.processing || state.transcriptPage >= state.transcriptPageCount - 1;
-  elements.previewName.textContent = state.video?.originalName || 'Waiting for your video';
-  elements.previewName.title = elements.previewName.textContent;
   updateOutputName();
 }
 
@@ -229,9 +223,8 @@ function renderTranscript() {
 function renderCaptionRows() {
   state.activeCues = null;
   elements.cueList.replaceChildren();
-  elements.transcriptTools.hidden = !state.cues.length;
-  elements.transcriptPagination.hidden = !state.cues.length;
   const result = getTranscriptPage(state.shiftedCues, elements.captionSearch.value, state.transcriptPage);
+  elements.transcriptPagination.hidden = result.pageCount <= 1;
   state.transcriptPage = result.page;
   state.transcriptPageCount = result.pageCount;
   const first = result.start + 1;
@@ -239,13 +232,7 @@ function renderCaptionRows() {
   const range = first === last ? String(first) : `${first}–${last}`;
   const noun = elements.captionSearch.value.trim() ? result.total === 1 ? 'match' : 'matches' : result.total === 1 ? 'caption' : 'captions';
   elements.captionPageStatus.textContent = result.total ? `${range} of ${result.total} ${noun}` : 'No matching captions';
-  if (!state.cues.length) {
-    const empty = document.createElement('p');
-    empty.className = 'transcript-empty';
-    empty.textContent = 'Your captions will appear here. Select a line to jump to it.';
-    elements.cueList.append(empty);
-    elements.cueSummary.textContent = 'No subtitles yet';
-  } else {
+  if (state.cues.length) {
     elements.cueSummary.textContent = `${state.shiftedCues.length} captions · ${formatTime(state.cueEndPrefix.at(-1) || 0)}`;
     for (const { index, cue } of result.entries) {
       const button = document.createElement('button');
@@ -287,13 +274,20 @@ function positionCaption() {
   const height = video.videoHeight * ratio;
   Object.assign(elements.captionLayer.style, {
     left: `${(stage.clientWidth - width) / 2}px`, top: `${(stage.clientHeight - height) / 2}px`,
-    width: `${width}px`, height: `${height}px`, padding: `${height * 20 / 288}px ${width * .045}px`,
-    fontSize: `${height * 16 / 288}px`,
-    color: '#ffffff',
+    width: `${width}px`, height: `${height}px`,
+    fontSize: `${Math.max(13, Math.min(height * .059, width * .065))}px`,
   });
 }
 
 function updateCaption() {
+  const captionsOn = elements.cc.getAttribute('aria-pressed') === 'true';
+  if (!state.video) {
+    const time = elements.videoPreview.readyState ? elements.videoPreview.currentTime : 3;
+    const cue = sampleCues.find((cue) => cue.start <= time && cue.end > time);
+    if (elements.captionText.textContent !== (cue?.text || '')) elements.captionText.textContent = cue?.text || '';
+    elements.captionLayer.hidden = !cue || !captionsOn || !elements.previewError.hidden;
+    return;
+  }
   const time = elements.videoPreview.currentTime || 0;
   let low = 0;
   let high = state.shiftedCues.length;
@@ -317,13 +311,12 @@ function updateCaption() {
       button.setAttribute('aria-current', String(selected));
     }
   }
-  elements.captionLayer.hidden = !active.length || !state.video || !elements.previewCaptions.checked || !elements.previewError.hidden;
+  elements.captionLayer.hidden = !active.length || !captionsOn || !elements.previewError.hidden;
 }
 
 function markExportChanged() {
   if (!state.outputURL) return;
   invalidateOutput();
-  elements.previewDescription.textContent = 'Preview an added language here. Subtitle appearance in the exported file is controlled by your player.';
   setStatus('Subtitle tracks changed. Export again to save the updated video.');
 }
 
@@ -365,7 +358,7 @@ async function addSubtitles(files) {
     if (state.validationToken.subtitle !== token) return;
     if (lastTrack) { markExportChanged(); state.subtitle = lastTrack; renderTrackOptions(); selectTrack(lastTrack); }
     if (errors.length) { showToast(errors.join(' ')); setStatus(errors.join(' '), 'error'); }
-    else setStatus(`${state.tracks.length} new subtitle tracks ready. Label their languages, then export to add them alongside the existing subtitles.`);
+    else setStatus(`${state.tracks.length} new subtitle ${state.tracks.length === 1 ? 'track' : 'tracks'} ready. Choose a language for each track.`);
   } finally {
     if (state.validationToken.subtitle === token) { state.validating.subtitle = false; updateDropzone('subtitle'); syncControls(); }
   }
@@ -395,7 +388,6 @@ async function selectFile(slot, file) {
   const previous = state[slot];
   const record = {
     original: file, originalName: file.name, size: file.size, phase: 'staging', progress: 0,
-    sourceLabel: state.opfsDirectory ? 'local disk' : 'browser memory',
     storageName: `${slot}-${token}${extensionOf(file.name)}`, mountFile: file,
   };
   state[slot] = record;
@@ -542,10 +534,8 @@ async function mountSources(ffmpeg) {
 }
 
 async function inspectSource(ffmpeg, videoPath) {
-  const code = await ffmpeg.ffprobe(['-v', 'error', '-show_streams', '-show_format', '-of', 'json', videoPath, '-o', '/source-info.json']);
-  if (code !== 0) throw new Error('Could not inspect the existing tracks. Export stopped so no subtitles are accidentally discarded.');
-  const info = JSON.parse(await ffmpeg.readFile('/source-info.json', 'utf8'));
-  if (!Array.isArray(info.streams) || !info.streams.some((stream) => stream.codec_type === 'video')) throw new Error('This file has no readable video stream.');
+  const info = await probeStreams(ffmpeg, videoPath, ['-show_streams', '-show_format']);
+  if (!info.streams.some((stream) => stream.codec_type === 'video')) throw new Error('This file has no readable video stream.');
   state.sourceStreams = info.streams;
   renderExistingTracks();
   const duration = Number(info.format?.duration);
@@ -553,16 +543,16 @@ async function inspectSource(ffmpeg, videoPath) {
 }
 
 async function verifySubtitleCount(ffmpeg, outputPath) {
-  const code = await ffmpeg.ffprobe(['-v', 'error', '-select_streams', 's', '-show_entries', 'stream=index', '-of', 'json', outputPath, '-o', '/output-info.json']);
-  if (code !== 0) throw new Error('Could not verify the finished subtitle tracks. Please try exporting again.');
-  const info = JSON.parse(await ffmpeg.readFile('/output-info.json', 'utf8'));
+  const info = await probeStreams(ffmpeg, outputPath, ['-select_streams', 's', '-show_entries', 'stream=index']);
   const expected = state.sourceStreams.filter((stream) => stream.codec_type === 'subtitle').length + state.tracks.length;
   if (info.streams?.length !== expected) throw new Error('The finished file did not contain every expected subtitle track. Export stopped to avoid losing a language.');
 }
 
 function renderExistingTracks() {
   const existing = state.sourceStreams?.filter((stream) => stream.codec_type === 'subtitle');
-  elements.existingTrackSummary.textContent = existing ? `${existing.length} existing subtitle ${existing.length === 1 ? 'track' : 'tracks'} found. All will be kept alongside your new languages.` : 'Existing subtitle tracks are kept. They’re checked when you export.';
+  elements.existingTrackSummary.textContent = !existing ? 'Existing tracks are checked and kept on export.'
+    : existing.length ? `${existing.length} existing subtitle ${existing.length === 1 ? 'track' : 'tracks'} retained.`
+    : 'No subtitle tracks found in the original video.';
   elements.existingTrackList.hidden = !existing?.length;
   elements.existingTrackList.replaceChildren(...(existing || []).map((stream) => {
     const row = document.createElement('li');
@@ -582,7 +572,7 @@ function setProgress(value, reset = false) {
 async function cleanupEngineFiles(ffmpeg, mount) {
   if (!ffmpeg?.loaded) return;
   if (mount?.mounted) { try { await ffmpeg.unmount('/media'); } catch { /* Mount was removed. */ } }
-  for (const path of ['/output.mp4', '/output.mkv', '/source-info.json', '/output-info.json', ...state.tracks.map((_, index) => `/subtitle-${index}.srt`), !mount?.mounted && mount?.videoPath].filter(Boolean)) {
+  for (const path of ['/output.mp4', '/output.mkv', ...state.tracks.map((_, index) => `/subtitle-${index}.srt`), !mount?.mounted && mount?.videoPath].filter(Boolean)) {
     try { await ffmpeg.deleteFile(path); } catch { /* File was not created. */ }
   }
 }
@@ -596,6 +586,7 @@ async function processVideo() {
   elements.videoPreview.pause();
   invalidateOutput();
   elements.processingOverlay.hidden = false;
+  elements.cancelButton.focus();
   elements.processingTitle.textContent = 'Starting your local engine';
   elements.processingDetail.textContent = 'First export downloads the engine. Your files stay on your device.';
   elements.logLabel.textContent = 'Preparing';
@@ -639,10 +630,9 @@ async function processVideo() {
     elements.downloadLink.download = outputName;
     elements.downloadLink.textContent = 'Download ↓';
     const existingCount = state.sourceStreams.filter((stream) => stream.codec_type === 'subtitle').length;
-    elements.completedDetail.textContent = `${formatBytes(data.byteLength)} · ${state.settings.format.toUpperCase()} · ${existingCount} existing + ${state.tracks.length} added subtitle tracks. Choose a language or Off in your player.`;
+    const count = existingCount + state.tracks.length;
+    elements.completedDetail.textContent = `${formatBytes(data.byteLength)} with ${count} selectable subtitle ${count === 1 ? 'track' : 'tracks'}.`;
     elements.resultCard.hidden = false;
-    elements.previewBadge.textContent = 'SOURCE PREVIEW';
-    elements.previewDescription.textContent = 'Export ready. This preview shows the source and selected added language. Download the file to use all subtitle tracks in your player.';
     setProgress(1);
     succeeded = true;
     setStatus(`${outputName} is ready. Download it and choose a subtitle language, or turn subtitles off, in your player.`, 'success');
@@ -665,6 +655,7 @@ async function processVideo() {
     syncControls();
     updateCaption();
     if (succeeded) elements.downloadLink.focus();
+    else elements.processButton.focus();
   }
 }
 
@@ -720,7 +711,7 @@ function clearFiles() {
   state.transcriptPage = 0; elements.captionSearch.value = '';
   terminateEngine(state.ffmpeg); state.ffmpeg = null;
   setSignal('signal-worker', '', 'loads on export');
-  elements.captionOffset.value = '0'; elements.exportFormat.value = 'mkv'; elements.previewCaptions.checked = true;
+  elements.captionOffset.value = '0'; elements.exportFormat.value = 'mkv'; elements.cc.setAttribute('aria-pressed', 'true');
   state.settings = { format: 'mkv' };
   renderTrackOptions(); selectTrack(null); renderExistingTracks();
   invalidateOutput();
@@ -732,23 +723,24 @@ function clearFiles() {
 
 async function loadDemo() {
   if (state.processing || state.demoLoading || state.saving) return;
-  clearFiles();
+  const keyboard = elements.demoButton.matches(':focus-visible');
   const token = ++state.demoToken;
   state.demoLoading = true;
   elements.demoLabel.textContent = 'Loading sample…';
   syncControls();
   try {
-    const results = await Promise.all(['quiet-mountains.mp4', 'quiet-mountains.srt'].map(async (name) => {
-      const response = await fetch(`${import.meta.env.BASE_URL}demo/${name}`);
-      if (!response.ok) throw new Error('The sample couldn’t load. Try adding your own files.');
-      return new File([await response.blob()], name, { type: name.endsWith('.mp4') ? 'video/mp4' : 'application/x-subrip' });
-    }));
+    const response = await fetch(sampleURL);
+    if (!response.ok) throw new Error('The sample couldn’t load. Try adding your own files.');
+    const blob = await response.blob();
     if (state.demoToken !== token) return;
-    await selectFile('video', results[0]);
+    const start = elements.videoPreview.currentTime || 3;
+    await selectFile('video', new File([blob], 'sunset.mp4', { type: 'video/mp4' }));
     if (state.demoToken !== token) return;
-    await selectFile('subtitle', results[1]);
+    await selectFile('subtitle', new File([sampleSrt], 'English.srt', { type: 'application/x-subrip' }));
     if (state.demoToken !== token) return;
+    elements.videoPreview.currentTime = start;
     setStatus('Sample loaded. Select a caption to preview it, or export the eight-second video.');
+    if (keyboard) elements.trackSelect.focus({ preventScroll: true });
     document.getElementById('workbench').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   } catch (error) {
     if (state.demoToken === token) showToast(error.message);
@@ -772,11 +764,28 @@ function updateSettings() {
 }
 
 function bindEvents() {
+  bindPlayer(elements, showToast);
+  const theme = document.getElementById('theme-button');
+  function setTheme(dark) {
+    document.documentElement.classList.toggle('dark', dark);
+    theme.setAttribute('aria-pressed', String(dark));
+    document.querySelector('meta[name="theme-color"]').content = dark ? '#161622' : '#f7f8fd';
+  }
+  try { setTheme(localStorage.getItem('theme') === 'dark'); } catch { /* Storage is optional. */ }
+  theme.addEventListener('click', () => {
+    const dark = !document.documentElement.classList.contains('dark');
+    setTheme(dark);
+    try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch { /* Session only. */ }
+  });
+  document.getElementById('how-button').addEventListener('click', () => document.getElementById('help-dialog').showModal());
+  document.getElementById('runtime-button').addEventListener('click', () => document.getElementById('runtime-dialog').showModal());
   bindDropzone('video'); bindDropzone('subtitle');
   elements.processButton.addEventListener('click', () => { void processVideo(); });
-  elements.clearButton.addEventListener('click', clearFiles);
+  elements.clearButton.addEventListener('click', () => {
+    clearFiles();
+    elements.demoButton.focus({ preventScroll: true });
+  });
   elements.demoButton.addEventListener('click', () => { void loadDemo(); });
-  elements.previewDemoButton.addEventListener('click', () => { void loadDemo(); });
   elements.captionSearch.addEventListener('input', () => { state.transcriptPage = 0; renderCaptionRows(); });
   for (const [button, direction] of [[elements.captionPagePrev, -1], [elements.captionPageNext, 1]]) {
     button.addEventListener('click', () => {
@@ -799,7 +808,10 @@ function bindEvents() {
   elements.toastClose.addEventListener('click', () => { elements.toast.hidden = true; });
   for (const field of [elements.trackLanguage, elements.trackTitle, elements.captionOffset, elements.exportFormat]) field.addEventListener('input', updateSettings);
   elements.trackSelect.addEventListener('change', () => selectTrack(state.tracks.find((track) => track.id === elements.trackSelect.value)));
-  elements.previewCaptions.addEventListener('change', updateCaption);
+  elements.cc.addEventListener('click', () => {
+    elements.cc.setAttribute('aria-pressed', String(elements.cc.getAttribute('aria-pressed') !== 'true'));
+    updateCaption();
+  });
   elements.removeTrack.addEventListener('click', () => {
     if (state.processing || state.saving) return;
     const index = state.tracks.indexOf(state.subtitle);
@@ -813,11 +825,16 @@ function bindEvents() {
   elements.videoPreview.addEventListener('loadedmetadata', () => {
     elements.previewError.hidden = true;
     const video = elements.videoPreview;
+    if (!state.video) video.currentTime = 3;
     elements.videoDetails.textContent = `${video.videoWidth} × ${video.videoHeight} · ${formatTime(video.duration)}`;
     updateCaption();
     positionCaption();
   });
-  elements.videoPreview.addEventListener('error', () => { if (state.video) { elements.previewError.hidden = false; updateCaption(); } });
+  elements.videoPreview.addEventListener('error', () => {
+    elements.previewError.hidden = false;
+    elements.player.hidden = true;
+    updateCaption();
+  });
   new ResizeObserver(positionCaption).observe(elements.previewStage);
   window.addEventListener('dragover', (event) => event.preventDefault());
   window.addEventListener('drop', (event) => event.preventDefault());
@@ -838,5 +855,6 @@ function bindEvents() {
 elements.trackLanguage.replaceChildren(...LANGUAGES.map(([code, label]) => new Option(label, code)));
 state.storageReady = prepareStorage();
 bindEvents();
+loadSourcePreview();
 updateDropzone('video'); updateDropzone('subtitle');
 renderTranscript();

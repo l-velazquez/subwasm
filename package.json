@@ -10,7 +10,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@ffmpeg/ffmpeg": "0.12.15"
+    "@ffmpeg/ffmpeg": "0.12.15",
+    "@fontsource-variable/dm-sans": "5.3.1"
   },
   "devDependencies": {
     "vite": "6.4.3"
