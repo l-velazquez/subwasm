@@ -10,7 +10,7 @@ That’s what I started wondering when I learned that WebAssembly could run FFmp
 
 The tricky part was figuring out how to read a large movie a little at a time while keeping the page responsive. I explored the browser’s [Origin Private File System (OPFS)](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system) for local storage and [JavaScript Promise Integration (JSPI)](https://v8.dev/blog/jspi) as a way for WebAssembly to pause while it waits for data.
 
-Today, Subwasm runs FFmpeg in a background worker without JSPI. When available, OPFS and `WORKERFS` let it read the movie from disk in chunks. The [finished video still has to fit in memory](#large-file-boundary).
+Today, Subwasm runs FFmpeg in a background worker without JSPI. OPFS holds a local copy of the movie when available, and `WORKERFS` lets FFmpeg read it from disk in chunks. The [finished video still has to fit in memory](#large-file-boundary).
 
 ## Run it
 
@@ -47,7 +47,7 @@ The dependency-free Node tests cover SubRip validation, encoding, formatting nor
 ## How processing works
 
 - Videos are staged in the Origin Private File System (OPFS) using an 8 MiB working buffer. Each tab gets its own directory and each replacement gets a unique filename. Replaced and reset files are deleted; page closure attempts to remove the session directory. A browser crash may leave staged data behind; browser site-data controls can clear it.
-- FFmpeg reads the source through `WORKERFS`, avoiding a full copy into WebAssembly memory. If disk staging or mounting is unavailable, the in-memory fallback is limited to 512 MiB sources.
+- FFmpeg reads the source through `WORKERFS`, avoiding a full copy of the source in memory. If disk staging or mounting is unavailable, the in-memory fallback is limited to 512 MiB sources.
 - Each added `.srt` must be nonempty and at most 5 MiB. UTF-8 and BOM-marked UTF-16 are supported. Newly added captions are normalized to plain text and held in browser memory. Each track has its own language, label, and sync offset. Invalid timing or an adjustment that removes every caption blocks export, including when that track is not currently selected.
 - FFprobe inspects the source before export so new track metadata is indexed after the existing subtitles. Original video, audio, and supported subtitle streams are explicitly mapped; MKV also maps attachments. Source metadata and chapters are copied. Newly added tracks have separate subtitle streams, never a video filter.
 - The source preview shows one added language at a time. Its styling is illustrative; the downloaded file’s player controls subtitle appearance. Browser support for input containers and embedded subtitles varies.
@@ -56,7 +56,7 @@ The dependency-free Node tests cover SubRip validation, encoding, formatting nor
 
 ## Large-file boundary
 
-The final video is still materialized in WebAssembly memory and copied into a browser Blob. OPFS and `WORKERFS` improve the large-input path, but this is **not** a streaming output muxer and does not guarantee 8 GB+ end-to-end exports. Large outputs can exceed browser memory limits. A custom FFmpeg/WASM output protocol that writes encoded chunks directly to OPFS remains future work.
+The final video is still held in browser memory, then copied into a Blob. `WORKERFS` avoids loading a large input into memory, and OPFS only stores the local copy it reads from. This is **not** a streaming output muxer and does not guarantee 8 GB+ end-to-end exports. Large outputs can exceed browser memory limits. A custom FFmpeg/WASM output protocol that writes encoded chunks directly to OPFS remains future work.
 
 Select **Files stay on your device** below the editor for browser and storage details. JSPI is only reported in these details; the shipped core uses its worker API. Some input containers can be processed by FFmpeg even when the browser cannot play them in the preview.
 
