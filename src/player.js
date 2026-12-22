@@ -1,6 +1,6 @@
 import { formatTime } from './subtitles.js';
 
-export function bindPlayer({ videoPreview: video, previewStage: stage, player, cc }, onError) {
+export function bindPlayer({ videoPreview: video, audioPreview: audio, previewStage: stage, player, cc }, onError) {
   const play = document.getElementById('play');
   const mute = document.getElementById('mute');
   const volume = document.getElementById('volume');
@@ -8,6 +8,10 @@ export function bindPlayer({ videoPreview: video, previewStage: stage, player, c
   const time = document.getElementById('play-time');
   const duration = document.getElementById('duration');
   const fullscreen = document.getElementById('fullscreen');
+
+  let level = 1;
+  let muted = false;
+  let replaced = false;
 
   function togglePlayback() {
     if (video.paused) {
@@ -41,19 +45,25 @@ export function bindPlayer({ videoPreview: video, previewStage: stage, player, c
   video.addEventListener('timeupdate', updateTime);
   video.addEventListener('durationchange', updateTime);
   seek.addEventListener('input', () => { video.currentTime = Number(seek.value); updateTime(); });
-  mute.addEventListener('click', () => {
-    video.muted = video.volume > 0 && !video.muted;
-    if (!video.volume) video.volume = 1;
-  });
-  volume.addEventListener('input', () => {
-    video.volume = Number(volume.value);
-    video.muted = false;
-  });
-  video.addEventListener('volumechange', () => {
-    volume.value = video.muted ? 0 : video.volume;
-    const silent = video.muted || !video.volume;
+  // The video goes silent while an added audio track plays in its place.
+  function updateVolume() {
+    const silent = muted || !level;
+    for (const media of [video, audio]) media.volume = level;
+    video.muted = silent || replaced;
+    audio.muted = silent;
+    volume.value = silent ? 0 : level;
     mute.classList.toggle('muted', silent);
     mute.setAttribute('aria-label', silent ? 'Unmute' : 'Mute');
+  }
+  mute.addEventListener('click', () => {
+    muted = level > 0 && !muted;
+    if (!level) level = 1;
+    updateVolume();
+  });
+  volume.addEventListener('input', () => {
+    level = Number(volume.value);
+    muted = false;
+    updateVolume();
   });
 
   stage.addEventListener('keydown', (event) => {
@@ -87,4 +97,6 @@ export function bindPlayer({ videoPreview: video, previewStage: stage, player, c
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && stage.classList.contains('expanded')) fullscreen.click();
   });
+
+  return { replaceAudio(value) { replaced = value; updateVolume(); } };
 }
