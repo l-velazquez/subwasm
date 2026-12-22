@@ -277,6 +277,20 @@ select, .settings input, .caption-search input, .timing-actions button, .transcr
 .benefits svg { width: 18px; height: 18px; }
 .benefits > span::before { content: ''; width: 1px; height: 16px; background: var(--border); margin-right: 19px; }
 
+footer { padding: 4px 0 28px; text-align: center; font-size: 14px; color: var(--secondary); }
+footer a { min-height: 40px; padding: 0 12px; }
+dialog p a, .policy p a, .policy li a { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Privacy policy */
+.policy { max-width: 680px; padding: clamp(36px, 6vh, 76px) 0 64px; font-size: 16px; line-height: 1.65; color: var(--secondary); }
+.policy h1, .policy h2, .policy strong { color: var(--ink); }
+.policy h2 { margin: 38px 0 10px; font-size: 21px; }
+.policy p + p, .policy ul + p { margin-top: 14px; }
+.policy ul { margin: 12px 0 0; padding-left: 20px; }
+.policy li + li { margin-top: 10px; }
+.policy .policy-lead { margin-top: 18px; font-size: 18px; line-height: 1.55; color: var(--ink); }
+.policy .policy-date { margin-top: 32px; font-size: 14px; }
+
 /* Loaded tracks */
 .settings, .transcript { padding-top: 24px; border-top: 1px solid var(--line); }
 .settings label, .timing-field { font-weight: 600; font-size: 14px; }

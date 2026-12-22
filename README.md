@@ -10,7 +10,7 @@ That’s what I started wondering when I learned that WebAssembly could run FFmp
 
 The tricky part was figuring out how to read a large movie a little at a time while keeping the page responsive. I explored the browser’s [Origin Private File System (OPFS)](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system) for local storage and [JavaScript Promise Integration (JSPI)](https://v8.dev/blog/jspi) as a way for WebAssembly to pause while it waits for data.
 
-Today, Subwasm runs FFmpeg in a background worker without JSPI. When available, OPFS and `WORKERFS` let it read the movie from disk in chunks. The [finished video still has to fit in memory](#large-file-boundary).
+Today, Subwasm runs FFmpeg in a background worker without JSPI. `WORKERFS` lets FFmpeg read the movie you chose from disk in chunks, and OPFS receives the finished video as it is written. [Neither has to fit in memory](#large-files).
 
 ## Run it
 
@@ -42,23 +42,30 @@ npm run build
 npm audit
 ```
 
-The dependency-free Node tests cover SubRip validation, encoding, formatting normalization, independent timing, timestamps, caption search, track mapping, language metadata, and container compatibility. When native `ffmpeg` and `ffprobe` are installed, integration tests create MKV and MP4 sources with existing subtitles and verify exports to both containers, including unchanged video/audio packet hashes, all subtitle languages, default/forced flags, captions and timing, chapters, and MKV font attachments. Media integration tests are explicitly skipped when those binaries are unavailable. GitHub Actions runs these tests before deploying.
+The dependency-free Node tests cover SubRip validation, encoding, formatting normalization, independent timing, timestamps, caption search, track mapping, language metadata, container compatibility, disk output, and storage cleanup. When native `ffmpeg` and `ffprobe` are installed, integration tests create MKV and MP4 sources with existing subtitles and verify exports to both containers, including unchanged video/audio packet hashes, all subtitle languages, default/forced flags, captions and timing, chapters, and MKV font attachments. Media integration tests are explicitly skipped when those binaries are unavailable. GitHub Actions runs these tests before deploying.
 
 ## How processing works
 
-- Videos are staged in the Origin Private File System (OPFS) using an 8 MiB working buffer. Each tab gets its own directory and each replacement gets a unique filename. Replaced and reset files are deleted; page closure attempts to remove the session directory. A browser crash may leave staged data behind; browser site-data controls can clear it.
-- FFmpeg reads the source through `WORKERFS`, avoiding a full copy into WebAssembly memory. If disk staging or mounting is unavailable, the in-memory fallback is limited to 512 MiB sources.
+- FFmpeg reads the chosen file in place through `WORKERFS`. The source is never copied to browser storage or loaded whole into memory.
+- The finished video is written to the Origin Private File System (OPFS) as FFmpeg produces it. Each tab has its own directory, held by a [Web Lock](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API). Changing tracks, starting over, or closing the tab removes the file. The next visit removes directories left by a crash once they are 10 minutes old; the delay protects a download that is still being copied.
+- If OPFS cannot be written, exports are held in memory and sources are limited to 512 MiB.
 - Each added `.srt` must be nonempty and at most 5 MiB. UTF-8 and BOM-marked UTF-16 are supported. Newly added captions are normalized to plain text and held in browser memory. Each track has its own language, label, and sync offset. Invalid timing or an adjustment that removes every caption blocks export, including when that track is not currently selected.
 - FFprobe inspects the source before export so new track metadata is indexed after the existing subtitles. Original video, audio, and supported subtitle streams are explicitly mapped; MKV also maps attachments. Source metadata and chapters are copied. Newly added tracks have separate subtitle streams, never a video filter.
 - The source preview shows one added language at a time. Its styling is illustrative; the downloaded file’s player controls subtitle appearance. Browser support for input containers and embedded subtitles varies.
 - FFmpeg downloads on the first export from jsDelivr. The multi-thread core is selected only when cross-origin isolation is available and its startup check passes, with a single-thread fallback for initialization failures. The sample and preview font are served with the app.
-- Progress is monotonic, with the final portion reserved for reading the completed video. Cancelling terminates the worker; sources and subtitle settings remain available for another export.
+- Progress is monotonic, with the final portion reserved for checking the completed video. Cancelling terminates the worker; sources and subtitle settings remain available for another export.
 
-## Large-file boundary
+## Large files
 
-The final video is still materialized in WebAssembly memory and copied into a browser Blob. OPFS and `WORKERFS` improve the large-input path, but this is **not** a streaming output muxer and does not guarantee 8 GB+ end-to-end exports. Large outputs can exceed browser memory limits. A custom FFmpeg/WASM output protocol that writes encoded chunks directly to OPFS remains future work.
+`src/engine-worker.js` replaces the packaged FFmpeg worker. It backs the output file with a synchronous OPFS handle (`src/disk-output.js`), so the finished video goes to disk without a custom FFmpeg build. Holding the output in memory used to stop exports above about 2 GB, because browsers cannot pass a buffer that large from a worker to the page.
+
+An export needs free browser storage of about the size of the source, plus room for the downloaded copy. Browsers set their own storage limits.
 
 Select **Files stay on your device** below the editor for browser and storage details. JSPI is only reported in these details; the shipped core uses its worker API. Some input containers can be processed by FFmpeg even when the browser cannot play them in the preview.
+
+## Privacy
+
+The [privacy policy](privacy.html) is published with the site. Update it, including its date, whenever a change affects what is stored in the browser or which services the page contacts.
 
 ## Deploy to GitHub Pages
 
