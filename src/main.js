@@ -3,6 +3,10 @@ import './style.css';
 import { bindPlayer } from './player.js';
 import sampleSrt from './sunset.en.srt?raw';
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
+import engineWorkerURL from './engine-worker.js?worker&url';
+import { DISK_OUTPUT } from './engine-protocol.js';
+import { DOWNLOAD_GRACE, openSession, removeAbandoned, removeFile } from './storage.js';
+import { bindTheme } from './theme.js';
 import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, formatTime, serializeSRT } from './subtitles.js';
 import { getTranscriptPage } from './transcript.js';
 import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, probeStreams } from './media-export.js';
@@ -10,9 +14,7 @@ import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, probeStreams } fro
 const sampleURL = `${import.meta.env.BASE_URL}demo/sunset.mp4`;
 const sampleCues = parseSRT(sampleSrt);
 const CORE_VERSION = '0.12.10';
-const CHUNK_SIZE = 8 * 1024 * 1024;
 const MEMORY_FALLBACK_LIMIT = 512 * 1024 * 1024;
-const SESSION_ID = crypto.randomUUID();
 const elements = Object.fromEntries([
   'video-input', 'subtitle-input', 'video-dropzone', 'subtitle-dropzone', 'video-file-state', 'subtitle-file-state',
   'video-preview', 'preview-stage', 'player', 'cc', 'video-details', 'preview-badge', 'preview-error',
@@ -31,8 +33,8 @@ const state = {
   video: null, subtitle: null, tracks: [], sourceStreams: null, cues: [], shiftedCues: [], activeCues: '',
   settings: { format: 'mkv' },
   ffmpeg: null, engineCandidate: null, ffmpegLoading: null, ffmpegMode: null,
-  storageReady: null, opfsDirectory: null, storageRoot: null,
-  selectionToken: { video: 0, subtitle: 0 }, validationToken: { video: 0, subtitle: 0 }, validating: { video: false, subtitle: false }, previewURL: null, outputURL: null, outputBlob: null, outputName: null,
+  storageReady: null, session: null,
+  validationToken: { video: 0, subtitle: 0 }, validating: { video: false, subtitle: false }, previewURL: null, outputURL: null, outputBlob: null, outputName: null, outputFile: null, downloadedAt: 0,
   processing: false, controller: null, saving: false, demoLoading: false, demoToken: 0,
   duration: null, progress: 0, encoding: false, logLines: [], toastTimer: null,
   transcriptPage: 0, transcriptPageCount: 1,
@@ -74,42 +76,21 @@ async function prepareStorage() {
   setSignal('signal-jspi', '', hasJSPI ? 'available · unused' : 'not required');
   setSignal('signal-worker', typeof Worker === 'function' ? '' : 'error', typeof Worker === 'function' ? 'loads on export' : 'unavailable');
   try {
-    if (typeof navigator.storage?.getDirectory !== 'function') throw new Error('OPFS is unavailable.');
-    const root = await navigator.storage.getDirectory();
-    state.storageRoot = await root.getDirectoryHandle('subtitle-forge', { create: true });
-    state.opfsDirectory = await state.storageRoot.getDirectoryHandle(SESSION_ID, { create: true });
-    setSignal('signal-opfs', 'ready', 'disk staging ready');
-    elements.runtimeSummary.textContent = 'Video is staged in chunks on local disk. The FFmpeg engine loads when you export.';
+    state.session = await openSession(navigator.storage, navigator.locks);
+    setSignal('signal-opfs', 'ready', 'saves to disk');
+    elements.runtimeSummary.textContent = 'Your video is read directly from your device. The finished file is written to this browser’s private storage until you download it.';
+    void clearAbandoned();
   } catch {
-    state.opfsDirectory = null;
-    setSignal('signal-opfs', 'warning', 'memory fallback');
-    elements.runtimeSummary.textContent = 'Local disk staging is unavailable. Files up to 512 MB can use the memory fallback.';
+    state.session = null;
+    setSignal('signal-opfs', 'warning', 'memory only');
+    elements.runtimeSummary.textContent = 'This browser can’t write to its private storage, so exports are held in memory. Videos up to 512 MB are supported.';
   }
 }
 
-async function removeRecord(record) {
-  if (!record?.storageName || !state.opfsDirectory) return;
-  try { await state.opfsDirectory.removeEntry(record.storageName); } catch { /* Already removed or still being written. */ }
-}
-
-async function stageFile(file, record, slot, token) {
-  const handle = await state.opfsDirectory.getFileHandle(record.storageName, { create: true });
-  const writable = await handle.createWritable();
+async function clearAbandoned() {
   try {
-    for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
-      if (state.selectionToken[slot] !== token) throw new DOMException('File replaced.', 'AbortError');
-      const end = Math.min(offset + CHUNK_SIZE, file.size);
-      await writable.write(await file.slice(offset, end).arrayBuffer());
-      record.progress = end / file.size;
-      if (state.selectionToken[slot] === token) updateDropzone(slot);
-    }
-    await writable.close();
-    return await handle.getFile();
-  } catch (error) {
-    try { await writable.abort(); } catch { /* The stream may already be closed. */ }
-    await removeRecord(record);
-    throw error;
-  }
+    if (await removeAbandoned(state.session, navigator.locks)) setTimeout(() => { void clearAbandoned(); }, DOWNLOAD_GRACE);
+  } catch { /* Try again on the next visit. */ }
 }
 
 function updateDropzone(slot) {
@@ -132,11 +113,21 @@ function updateDropzone(slot) {
   label.title = record?.originalName || '';
   action.textContent = record ? 'Replace' : 'browse';
   detail.textContent = record ? formatBytes(record.size) : 'MP4, MOV, MKV, WebM & more';
-  elements.videoFileState.textContent = record?.phase === 'staging' ? `Preparing ${Math.round(record.progress * 100)}%`
-    : record?.phase === 'error' ? 'Could not prepare. Replace to retry.' : '';
+}
+
+// A plain browser download keeps reading the finished file after the click.
+function downloadMayBeRunning() { return Date.now() - state.downloadedAt < DOWNLOAD_GRACE; }
+
+function discardOutputFile(name) {
+  if (!name || !state.session) return;
+  const { directory } = state.session;
+  if (downloadMayBeRunning()) setTimeout(() => { void removeFile(directory, name); }, DOWNLOAD_GRACE);
+  else void removeFile(directory, name);
 }
 
 function invalidateOutput() {
+  discardOutputFile(state.outputFile);
+  state.outputFile = null;
   if (state.outputURL) URL.revokeObjectURL(state.outputURL);
   state.outputURL = null;
   state.outputName = null;
@@ -152,7 +143,7 @@ function loadSourcePreview() {
   elements.videoDetails.hidden = !state.video;
   elements.videoDetails.textContent = '';
   if (state.previewURL) URL.revokeObjectURL(state.previewURL);
-  state.previewURL = state.video ? URL.createObjectURL(state.video.original) : null;
+  state.previewURL = state.video ? URL.createObjectURL(state.video.file) : null;
   video.poster = state.video ? '' : `${import.meta.env.BASE_URL}demo/sunset.jpg`;
   video.src = state.previewURL || sampleURL;
   state.activeCues = null;
@@ -168,7 +159,7 @@ function updateOutputName() {
 }
 
 function syncControls() {
-  const videoReady = state.video?.phase === 'ready';
+  const videoReady = Boolean(state.video);
   const subtitleReady = state.tracks.length > 0;
   const validTiming = elements.captionOffset.validity.valid;
   const tracksValid = state.tracks.every((track) => validOffset(track.offsetInput) && shiftCues(track.cues, track.offset).length > 0);
@@ -364,6 +355,11 @@ async function addSubtitles(files) {
   }
 }
 
+async function assertReadable(file) {
+  try { await file.slice(0, 1).arrayBuffer(); }
+  catch { throw new Error(`Could not read ${file.name}. It may have been moved, renamed, or changed. Choose it again.`); }
+}
+
 async function selectFile(slot, file) {
   if (slot === 'subtitle') return addSubtitles(file ? [file] : []);
   if (!file || state.processing || state.saving) return;
@@ -377,44 +373,25 @@ async function selectFile(slot, file) {
   try {
     await state.storageReady;
     if (state.validationToken[slot] !== validationToken || state.processing || state.saving) return;
-    if (!state.opfsDirectory && file.size > MEMORY_FALLBACK_LIMIT) throw new Error('Local disk storage is unavailable. Choose a video smaller than 512 MB or use a browser with local disk support.');
+    if (!state.session && file.size > MEMORY_FALLBACK_LIMIT) throw new Error('This browser can’t save large exports to disk. Choose a video smaller than 512 MB, or leave private browsing and try again.');
+    // Dropped folders and files that cannot be opened fail here, not mid-export.
+    await assertReadable(file);
+    if (state.validationToken[slot] !== validationToken || state.processing || state.saving) return;
   } catch (error) {
     if (state.validationToken[slot] !== validationToken) return;
     showToast(error.message); setStatus(error.message, 'error'); return;
   } finally {
     if (state.validationToken[slot] === validationToken) { state.validating[slot] = false; syncControls(); }
   }
-  const token = ++state.selectionToken[slot];
-  const previous = state[slot];
-  const record = {
-    original: file, originalName: file.name, size: file.size, phase: 'staging', progress: 0,
-    storageName: `${slot}-${token}${extensionOf(file.name)}`, mountFile: file,
-  };
-  state[slot] = record;
+  // FFmpeg reads the chosen file in place, so the video is never copied.
+  state.video = { file, originalName: file.name, size: file.size, storageName: `video${extensionOf(file.name)}` };
   invalidateOutput();
   state.sourceStreams = null;
   renderExistingTracks();
   loadSourcePreview();
-  updateDropzone(slot);
+  updateDropzone('video');
   syncControls();
-  setStatus(`Preparing ${file.name} on your device…`);
-  await removeRecord(previous);
-  try {
-    if (state.opfsDirectory) record.mountFile = await stageFile(file, record, slot, token);
-    if (state.selectionToken[slot] !== token) { await removeRecord(record); return; }
-    record.phase = 'ready';
-    record.progress = 1;
-    updateDropzone(slot);
-    syncControls();
-    const ready = state.video?.phase === 'ready' && state.tracks.length > 0;
-    setStatus(ready ? 'Files are ready. Check each language track, then export.' : `${file.name} is ready. Add your ${slot === 'video' ? 'subtitle track' : 'video'} to continue.`);
-  } catch (error) {
-    if (state.selectionToken[slot] !== token) return;
-    record.phase = 'error';
-    updateDropzone(slot); syncControls();
-    const message = error.name === 'QuotaExceededError' ? 'There isn’t enough browser storage for this file. Free some space or choose a smaller video.' : `Could not prepare ${file.name}. Check available storage, then replace the file to retry.`;
-    showToast(message); setStatus(message, 'error');
-  }
+  setStatus(state.tracks.length ? 'Files are ready. Check each language track, then export.' : `${file.name} is ready. Add your subtitle track to continue.`);
 }
 
 function bindDropzone(slot) {
@@ -446,7 +423,7 @@ async function createEngine(useThreads, signal) {
   engineAssets.set(ffmpeg, urls);
   state.engineCandidate = ffmpeg;
   const base = `https://cdn.jsdelivr.net/npm/${useThreads ? '@ffmpeg/core-mt' : '@ffmpeg/core'}@${CORE_VERSION}/dist/esm`;
-  const config = { coreURL: `${base}/ffmpeg-core.js`, wasmURL: `${base}/ffmpeg-core.wasm` };
+  const config = { classWorkerURL: engineWorkerURL, coreURL: `${base}/ffmpeg-core.js`, wasmURL: `${base}/ffmpeg-core.wasm` };
   let timer;
   try {
     if (useThreads) {
@@ -514,14 +491,13 @@ async function mountSources(ffmpeg) {
   try { await ffmpeg.createDir('/media'); } catch { /* Directory exists. */ }
   let mounted = false;
   try {
-    // WORKERFS filenames must match the chosen virtual path, even when the
-    // original File or an OPFS fallback carries a different name.
-    mounted = await ffmpeg.mount(FFFSType.WORKERFS, { blobs: [{ name: video.storageName, data: video.mountFile }] }, '/media');
+    // WORKERFS reads the original file in chunks under this virtual name.
+    mounted = await ffmpeg.mount(FFFSType.WORKERFS, { blobs: [{ name: video.storageName, data: video.file }] }, '/media');
   } catch { /* Use the bounded memory fallback below. */ }
   try {
     if (!mounted) {
       if (video.size > MEMORY_FALLBACK_LIMIT) throw new Error('The engine could not read this large video from disk. Try a smaller source or another Chromium browser.');
-      await ffmpeg.writeFile(videoPath, new Uint8Array(await video.mountFile.arrayBuffer()));
+      await ffmpeg.writeFile(videoPath, new Uint8Array(await video.file.arrayBuffer()));
     }
     for (const [index, track] of state.tracks.entries()) {
       await ffmpeg.writeFile(`/subtitle-${index}.srt`, new TextEncoder().encode(serializeSRT(track.cues, track.offset)));
@@ -531,6 +507,50 @@ async function mountSources(ffmpeg) {
     await cleanupEngineFiles(ffmpeg, { videoPath, mounted });
     throw error;
   }
+}
+
+async function hasRoomFor(bytes) {
+  try {
+    const { quota, usage } = await navigator.storage.estimate();
+    return quota - usage > bytes * 1.02;
+  } catch { return true; }
+}
+
+// Prefer writing to disk. Small exports can fall back to browser memory.
+async function openOutput(ffmpeg, path) {
+  const { size } = state.video;
+  let roomy = true;
+  if (state.session) {
+    roomy = await hasRoomFor(size);
+    if (roomy) {
+      const { directory } = state.session;
+      const name = `output-${crypto.randomUUID()}`;
+      try {
+        const handle = await directory.getFileHandle(name, { create: true });
+        await ffmpeg.mount(DISK_OUTPUT, { handle }, path);
+        return { path, name, handle };
+      } catch { await removeFile(directory, name); }
+    }
+  }
+  if (size > MEMORY_FALLBACK_LIMIT) {
+    throw new Error(roomy ? 'This browser can’t save large exports to disk. Try a video smaller than 512 MB or another browser.'
+      : `There isn’t enough browser storage for this export. Free about ${formatBytes(size)} of disk space, then try again.`);
+  }
+  return { path };
+}
+
+async function readOutput(ffmpeg, output, type) {
+  if (!output.handle) return new Blob([await ffmpeg.readFile(output.path)], { type });
+  await ffmpeg.unmount(output.path);
+  const file = await output.handle.getFile();
+  return file.slice(0, file.size, type);
+}
+
+function explainExportError(error) {
+  const message = error?.message || String(error || '');
+  if (message.includes('QuotaExceededError')) return 'The browser ran out of storage while saving your video. Free some disk space, then export again.';
+  if (/NotReadableError|NotFoundError/.test(message)) return 'The original video can no longer be read. It may have been moved, renamed, or changed. Choose it again.';
+  return message || 'The export stopped. Try again.';
 }
 
 async function inspectSource(ffmpeg, videoPath) {
@@ -595,8 +615,10 @@ async function processVideo() {
   setStatus('Loading the engine on your device…');
   let ffmpeg;
   let mount;
+  let output;
   let succeeded = false;
   try {
+    await assertReadable(state.video.file);
     ffmpeg = await ensureEngine(signal);
     signal.throwIfAborted();
     elements.processingTitle.textContent = 'Preparing your captions';
@@ -608,22 +630,26 @@ async function processVideo() {
     elements.processingTitle.textContent = 'Adding your language tracks';
     elements.processingDetail.textContent = 'Keeping existing subtitles and copying your video and audio without re-encoding.';
     elements.logLabel.textContent = state.ffmpegMode;
+    const { format } = state.settings;
+    output = await openOutput(ffmpeg, `/output.${format}`);
+    signal.throwIfAborted();
     state.encoding = true;
     setStatus('Adding selectable subtitles on your device. Keep this tab open.');
     const code = await ffmpeg.exec(buildMuxArgs({ videoPath: mount.videoPath, tracks: state.tracks, sourceStreams: state.sourceStreams, format: state.settings.format }));
     state.encoding = false;
     signal.throwIfAborted();
-    if (code !== 0) throw new Error('The container could not keep these source codecs. Try MKV for broader compatibility, or a smaller video if browser memory is exhausted. No subtitle tracks were deliberately dropped.');
+    if (code !== 0) throw new Error('The container could not keep these source codecs. Try MKV for broader compatibility, or another source video. No subtitle tracks were deliberately dropped.');
     elements.processingTitle.textContent = 'Finishing your video';
     elements.processingDetail.textContent = 'Preparing your video with selectable subtitle languages.';
     elements.logLabel.textContent = `Finalizing ${state.settings.format.toUpperCase()}`;
     setProgress(.97);
     await verifySubtitleCount(ffmpeg, `/output.${state.settings.format}`);
     signal.throwIfAborted();
-    const data = await ffmpeg.readFile(`/output.${state.settings.format}`);
+    const blob = await readOutput(ffmpeg, output, format === 'mkv' ? 'video/x-matroska' : 'video/mp4');
     signal.throwIfAborted();
-    if (!(data instanceof Uint8Array) || !data.byteLength) throw new Error('The export was empty. Try another source video.');
-    state.outputBlob = new Blob([data], { type: state.settings.format === 'mkv' ? 'video/x-matroska' : 'video/mp4' });
+    if (!blob.size) throw new Error('The export was empty. Try another source video.');
+    state.outputBlob = blob;
+    state.outputFile = output.name || null;
     state.outputURL = URL.createObjectURL(state.outputBlob);
     state.outputName = outputName;
     elements.downloadLink.href = state.outputURL;
@@ -631,7 +657,7 @@ async function processVideo() {
     elements.downloadLink.textContent = 'Download ↓';
     const existingCount = state.sourceStreams.filter((stream) => stream.codec_type === 'subtitle').length;
     const count = existingCount + state.tracks.length;
-    elements.completedDetail.textContent = `${formatBytes(data.byteLength)} with ${count} selectable subtitle ${count === 1 ? 'track' : 'tracks'}.`;
+    elements.completedDetail.textContent = `${formatBytes(blob.size)} with ${count} selectable subtitle ${count === 1 ? 'track' : 'tracks'}.`;
     elements.resultCard.hidden = false;
     setProgress(1);
     succeeded = true;
@@ -639,7 +665,7 @@ async function processVideo() {
   } catch (error) {
     if (signal.aborted) setStatus('Export cancelled. Your files and caption settings are ready to try again.');
     else {
-      const message = error?.message || String(error) || 'The export stopped. Try again with a smaller video.';
+      const message = explainExportError(error);
       showToast(message); setStatus(message, 'error');
       setSignal('signal-worker', 'error', 'retry available');
       console.error('Local export failed:', error, state.logLines.slice(-8));
@@ -649,6 +675,7 @@ async function processVideo() {
   } finally {
     state.encoding = false;
     await cleanupEngineFiles(ffmpeg, mount);
+    if (!succeeded && output?.name) void removeFile(state.session.directory, output.name);
     state.processing = false;
     state.controller = null;
     elements.processingOverlay.hidden = true;
@@ -671,7 +698,7 @@ function cancelExport() {
 
 async function saveOutput(event) {
   if (!state.outputURL || state.saving) { event.preventDefault(); return; }
-  if (typeof window.showSaveFilePicker !== 'function') return;
+  if (typeof window.showSaveFilePicker !== 'function') { state.downloadedAt = Date.now(); return; }
   event.preventDefault();
   state.saving = true;
   syncControls();
@@ -691,6 +718,7 @@ async function saveOutput(event) {
       // Keep the finished artifact available if a direct save is denied.
       const link = document.createElement('a');
       link.href = url; link.download = outputName; link.click();
+      state.downloadedAt = Date.now();
       setStatus('Direct save was unavailable. A browser download was requested; your export remains available.', 'success');
     }
   } finally { state.saving = false; syncControls(); }
@@ -701,12 +729,9 @@ function clearFiles() {
   state.demoToken += 1;
   state.demoLoading = false;
   elements.demoLabel.textContent = 'Try a sample';
-  state.selectionToken.video += 1;
-  state.selectionToken.subtitle += 1;
   state.validationToken.video += 1;
   state.validationToken.subtitle += 1;
   state.validating.video = false; state.validating.subtitle = false;
-  void removeRecord(state.video);
   state.video = null; state.subtitle = null; state.cues = []; state.tracks = []; state.sourceStreams = null;
   state.transcriptPage = 0; elements.captionSearch.value = '';
   terminateEngine(state.ffmpeg); state.ffmpeg = null;
@@ -765,18 +790,7 @@ function updateSettings() {
 
 function bindEvents() {
   bindPlayer(elements, showToast);
-  const theme = document.getElementById('theme-button');
-  function setTheme(dark) {
-    document.documentElement.classList.toggle('dark', dark);
-    theme.setAttribute('aria-pressed', String(dark));
-    document.querySelector('meta[name="theme-color"]').content = dark ? '#161622' : '#f7f8fd';
-  }
-  try { setTheme(localStorage.getItem('theme') === 'dark'); } catch { /* Storage is optional. */ }
-  theme.addEventListener('click', () => {
-    const dark = !document.documentElement.classList.contains('dark');
-    setTheme(dark);
-    try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch { /* Session only. */ }
-  });
+  bindTheme();
   document.getElementById('how-button').addEventListener('click', () => document.getElementById('help-dialog').showModal());
   document.getElementById('runtime-button').addEventListener('click', () => document.getElementById('runtime-dialog').showModal());
   bindDropzone('video'); bindDropzone('subtitle');
@@ -843,7 +857,15 @@ function bindEvents() {
   });
   window.addEventListener('pagehide', () => {
     cancelExport();
-    void state.storageRoot?.removeEntry(SESSION_ID, { recursive: true }).catch(() => {});
+    // A download may still be running; the next visit clears that directory.
+    if (state.session && !downloadMayBeRunning()) void state.session.root.removeEntry(state.session.id, { recursive: true }).catch(() => {});
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    // The back/forward cache restored a page whose storage was already cleared.
+    invalidateOutput();
+    state.storageReady = prepareStorage();
+    syncControls();
   });
   // Keep the selected language synchronized while the player is running.
   if ('requestVideoFrameCallback' in elements.videoPreview) {

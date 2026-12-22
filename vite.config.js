@@ -1,4 +1,7 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
+
+const page = (name) => fileURLToPath(new URL(name, import.meta.url));
 
 const isolationHeaders = {
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -14,6 +17,8 @@ export default defineConfig({
   // Keep FFmpeg's worker import visible to Vite instead of collapsing the
   // package into an optimized dependency whose relative worker URL is lost.
   optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
+  build: { rollupOptions: { input: [page('index.html'), page('privacy.html')] } },
+  worker: { format: 'es' },
   server: { headers: isolationHeaders },
   preview: { headers: isolationHeaders },
 });
