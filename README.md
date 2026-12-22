@@ -1,6 +1,6 @@
 # Subwasm
 
-Subwasm adds **selectable subtitle tracks** to a video in your browser. It keeps the existing tracks and adds each `.srt` file as a separate track you can switch on or off in your player. Your video and audio stay on your device and are copied without re-encoding.
+Subwasm adds **selectable subtitle and audio tracks** to a video in your browser. It keeps the existing tracks and adds each file as a separate track you can choose in your player. Your files stay on your device, and the original video and audio are copied without re-encoding.
 
 ## Why I built Subwasm
 
@@ -21,16 +21,19 @@ npm run dev
 
 Open the local Vite URL in a Chromium-based browser. Play the eight-second preview or select **Try a sample** to load its video and three English captions into the editor. You can also add your own files directly.
 
-1. Add a video and one or more `.srt` files using the pickers or drag and drop. Adding more subtitles appends tracks instead of replacing the previous language.
+1. Add a video, then `.srt` subtitles, audio files, or both, using the pickers or drag and drop. Adding more files appends tracks instead of replacing earlier ones.
 2. Select each added track, choose its language, give it a label, and adjust its timing independently. Search the full caption track, select a line to seek, and toggle preview subtitles on or off. Selecting a track for preview does not remove any other tracks from export.
+   For audio, choose whether it plays by default, and listen to it with the video to check the timing.
 3. Choose an output container and select **Export video**. The first export loads FFmpeg and inspects the source’s existing tracks. You can cancel while the engine loads or the video is packaged.
-4. Download the completed video. Use your player’s subtitle menu to choose a language or turn subtitles off. The page continues showing the source preview; it does not claim to play the finished file or preview every existing embedded track.
+4. Download the completed video. Use your player’s audio and subtitle menus to choose tracks. The page continues showing the source preview; it does not claim to play the finished file or preview every existing embedded track.
 
 **MKV is the default.** It retains existing supported subtitle codecs (including ASS and image-based tracks), attached fonts, chapters, track metadata, and subtitle defaults. MP4 timed text is converted to SubRip when exporting to MKV because Matroska cannot store `mov_text` directly. Choose a player with Matroska subtitle support, such as VLC.
 
 **MP4 is available for text subtitles.** Existing and new text tracks are converted to `mov_text`. Image-based tracks require MKV; they are never silently removed. The original video and audio codecs must be compatible with the selected container. If a container cannot preserve a source stream, export fails rather than deliberately dropping that stream. Container conversion can lose subtitle-specific styling; MKV preserves existing ASS styling, while newly added SRT captions use player-controlled appearance.
 
-New language tracks are requested as non-default so they do not override an existing default language. MKV preserves existing default and forced flags, including an all-off default. FFmpeg’s MP4 muxer enables the first subtitle if none is marked default, so MP4 cannot guarantee the same all-off default as MKV. All tracks remain selectable and can be turned off in a compatible player. The player ultimately controls which tracks it displays.
+**Added audio** is copied into MKV unchanged. For MP4, AAC, MP3, AC-3, E-AC-3, and ALAC are copied; other codecs are converted to AAC, which takes a couple of minutes for a full-length movie. The original audio stays the default unless you choose an added track. A sync offset shifts a whole track, so it cannot correct audio made for a different cut or frame rate.
+
+New subtitle tracks are requested as non-default so they do not override an existing default language. MKV preserves existing default and forced flags, including an all-off default. FFmpeg’s MP4 muxer enables the first subtitle if none is marked default, so MP4 cannot guarantee the same all-off default as MKV. All tracks remain selectable and can be turned off in a compatible player. The player ultimately controls which tracks it displays.
 
 The finished file remains available until you change a video, add/remove/edit a track, change output format, or start over. Changing the preview language or preview visibility does not discard the export. **Start over** clears all files and settings and releases the FFmpeg worker. The sample becomes available again after you clear your files.
 
@@ -42,7 +45,7 @@ npm run build
 npm audit
 ```
 
-The dependency-free Node tests cover SubRip validation, encoding, formatting normalization, independent timing, timestamps, caption search, track mapping, language metadata, container compatibility, disk output, and storage cleanup. When native `ffmpeg` and `ffprobe` are installed, integration tests create MKV and MP4 sources with existing subtitles and verify exports to both containers, including unchanged video/audio packet hashes, all subtitle languages, default/forced flags, captions and timing, chapters, and MKV font attachments. Media integration tests are explicitly skipped when those binaries are unavailable. GitHub Actions runs these tests before deploying.
+The dependency-free Node tests cover SubRip validation, encoding, formatting normalization, independent timing, timestamps, caption search, track mapping, language metadata, container compatibility, audio placement, disk output, and storage cleanup. When native `ffmpeg` and `ffprobe` are installed, integration tests create MKV and MP4 sources with existing subtitles and verify exports to both containers, including unchanged video/audio packet hashes, all subtitle languages, default/forced flags, captions and timing, chapters, and MKV font attachments. Media integration tests are explicitly skipped when those binaries are unavailable. GitHub Actions runs these tests before deploying.
 
 ## How processing works
 
@@ -50,6 +53,8 @@ The dependency-free Node tests cover SubRip validation, encoding, formatting nor
 - The finished video is written to the Origin Private File System (OPFS) as FFmpeg produces it. Each tab has its own directory, held by a [Web Lock](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API). Changing tracks, starting over, or closing the tab removes the file. The next visit removes directories left by a crash once they are 10 minutes old; the delay protects a download that is still being copied.
 - If OPFS cannot be written, exports are held in memory and sources are limited to 512 MiB.
 - Each added `.srt` must be nonempty and at most 5 MiB. UTF-8 and BOM-marked UTF-16 are supported. Newly added captions are normalized to plain text and held in browser memory. Each track has its own language, label, and sync offset. Invalid timing or an adjustment that removes every caption blocks export, including when that track is not currently selected.
+- Added audio is also read in place. Only the first audio stream of each file is used. Moving a track earlier drops the packets that would fall before the video starts, which is accurate to one audio packet.
+- To preview added audio, the page plays the file next to the muted video and corrects drift. Browsers cannot play every format that can be exported.
 - FFprobe inspects the source before export so new track metadata is indexed after the existing subtitles. Original video, audio, and supported subtitle streams are explicitly mapped; MKV also maps attachments. Source metadata and chapters are copied. Newly added tracks have separate subtitle streams, never a video filter.
 - The source preview shows one added language at a time. Its styling is illustrative; the downloaded file’s player controls subtitle appearance. Browser support for input containers and embedded subtitles varies.
 - FFmpeg downloads on the first export from jsDelivr. The multi-thread core is selected only when cross-origin isolation is available and its startup check passes, with a single-thread fallback for initialization failures. The sample and preview font are served with the app.

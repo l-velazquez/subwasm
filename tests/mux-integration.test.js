@@ -81,3 +81,47 @@ test('real exports retain existing subtitles, audio, video, fonts, chapters, and
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+// Seconds from the start of the video to the first loud sample.
+function burstTime(path, stream) {
+  const result = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-map', stream, '-af', 'aresample=48000:async=1:first_pts=0', '-ac', '1', '-f', 's16le', '-'], { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
+  assert.equal(result.status, 0, String(result.stderr));
+  for (let index = 0; index + 1 < result.stdout.length; index += 2) {
+    if (Math.abs(result.stdout.readInt16LE(index)) > 4000) return index / 2 / 48_000;
+  }
+  return null;
+}
+
+test('added audio lands where its offset says, without changing or delaying the original', { skip: !available && 'Install FFmpeg and ffprobe to run media integration tests.' }, () => {
+  const directory = mkdtempSync(join(tmpdir(), 'subwasm-audio-'));
+  try {
+    const video = fileURLToPath(new URL('../public/demo/sunset.mp4', import.meta.url));
+    const sourceStreams = probe(video).streams;
+    const firstFrame = (path) => Number(run('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', path]).split(/[\n,]/)[0]);
+    // Silence with a tone at exactly five seconds.
+    const signal = ['-f', 'lavfi', '-i', "aevalsrc='if(gte(t,5)*lt(t,5.2),0.8*sin(2*PI*1000*t),0)':s=48000:d=7"];
+    // Matroska holds a long cluster, which made seeking ignore the offset.
+    const files = [['m4a', 'aac'], ['mka', 'aac'], ['wav', 'pcm_s16le'], ['flac', 'flac']].map(([extension, codec]) => {
+      const path = join(directory, `dub.${extension}`);
+      run('ffmpeg', ['-v', 'error', '-y', ...signal, '-ac', '2', '-c:a', codec, path]);
+      return { path, codec, channels: 2, language: 'spa', title: extension };
+    });
+    for (const format of ['mkv', 'mp4']) for (const offset of [-1.5, 1.5]) {
+      const output = join(directory, `output.${format}`);
+      const audio = files.map((file, index) => ({ ...file, offset, isDefault: index === 1 }));
+      run('ffmpeg', buildMuxArgs({ videoPath: video, audio, sourceStreams, format }).map((value) => value === `/output.${format}` ? output : value));
+      const streams = probe(output).streams.filter((stream) => stream.codec_type === 'audio');
+      assert.equal(streams.length, 5);
+      assert.deepEqual(streams.map((stream) => stream.disposition.default), [0, 0, 1, 0, 0]);
+      assert.equal(streams[1].tags.language, 'spa');
+      assert.deepEqual(streams.slice(3).map((stream) => stream.codec_name), format === 'mkv' ? ['pcm_s16le', 'flac'] : ['aac', 'aac']);
+      files.forEach((file, index) => {
+        const time = burstTime(output, `0:a:${index + 1}`);
+        assert.ok(Math.abs(time - (5 + offset)) < .05, `${file.title} in ${format}: expected ${5 + offset}, heard at ${time}`);
+      });
+      assert.ok(firstFrame(output) < .05, 'the video must still start immediately');
+      assert.equal(hash(output, '0:v:0'), hash(video, '0:v:0'));
+      assert.equal(hash(output, '0:a:0'), hash(video, '0:a:0'));
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

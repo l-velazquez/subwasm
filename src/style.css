@@ -301,6 +301,10 @@ dialog p a, .policy p a, .policy li a { display: inline; color: var(--accent); t
 .timing-actions button:enabled:hover, .transcript-pagination button:enabled:hover { background: var(--tint); }
 #caption-offset { text-align: center; }
 .settings p, #existing-track-list { color: var(--secondary); margin-top: 12px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.audio-options { margin-top: 14px; }
+.settings .audio-options label { display: flex; align-items: center; gap: 10px; min-height: 34px; font-weight: 500; cursor: pointer; }
+.settings .audio-options input { width: 18px; height: 18px; margin: 0; flex-shrink: 0; accent-color: var(--button); }
+.settings .audio-options p { margin-top: 6px; }
 #remove-track, .settings .field-error { color: var(--danger); }
 .caption-search { display: block; position: relative; }
 .caption-search svg { position: absolute; left: 12px; top: 11px; color: var(--secondary); }

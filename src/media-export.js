@@ -13,7 +13,7 @@ export const LANGUAGES = [
 const aliases = { en: 'eng', es: 'spa', fr: 'fra', fre: 'fra', de: 'deu', ger: 'deu', it: 'ita', pt: 'por', ar: 'ara', zh: 'zho', chi: 'zho', hi: 'hin', ja: 'jpn', ko: 'kor', ru: 'rus', uk: 'ukr', nl: 'nld', pl: 'pol', tr: 'tur' };
 
 export function guessLanguage(name) {
-  const words = name.toLowerCase().replace(/\.srt$/, '').split(/[. _-]+/);
+  const words = name.toLowerCase().replace(/\.[a-z0-9]+$/, '').split(/[. _-]+/);
   for (const word of [...words].reverse()) {
     const match = LANGUAGES.find(([code, label]) => word === code || word === label.toLowerCase());
     if (match) return match[0];
@@ -27,27 +27,55 @@ export function validOffset(value) {
   return String(value).trim() !== '' && Number.isFinite(number) && Math.abs(number) <= 600 && Math.abs(number * 10 - Math.round(number * 10)) < 1e-7;
 }
 
-export function buildMuxArgs({ videoPath, tracks, sourceStreams, format }) {
+// MP4 players widely support these codecs. Anything else becomes AAC.
+const MP4_AUDIO = ['aac', 'mp3', 'ac3', 'eac3', 'alac'];
+export function convertsAudio(codec, format) { return format === 'mp4' && !MP4_AUDIO.includes(codec); }
+
+function flagsOf(stream, without) {
+  return Object.entries(stream.disposition || {}).filter(([name, enabled]) => enabled && name !== without).map(([name]) => name).join('+') || '0';
+}
+
+export function buildMuxArgs({ videoPath, tracks = [], audio = [], sourceStreams, format }) {
   if (!['mkv', 'mp4'].includes(format)) throw new Error('Choose MKV or MP4.');
-  if (!tracks.length) throw new Error('Add at least one subtitle track.');
+  if (!tracks.length && !audio.length) throw new Error('Add at least one subtitle or audio track.');
   const existing = sourceStreams.filter((stream) => stream.codec_type === 'subtitle');
   if (format === 'mp4' && existing.some((stream) => ['dvd_subtitle', 'hdmv_pgs_subtitle', 'dvb_subtitle', 'xsub'].includes(stream.codec_name))) {
     throw new Error('This video has image-based subtitles. Choose MKV to keep those existing tracks and add your new languages.');
   }
   const args = ['-nostdin', '-y', '-hide_banner', '-i', videoPath];
+  audio.forEach((track) => {
+    if (track.offset) args.push('-itsoffset', String(track.offset));
+    args.push('-i', track.path);
+  });
   tracks.forEach((_, index) => args.push('-i', `/subtitle-${index}.srt`));
-  args.push('-map', '0:v?', '-map', '0:a?', '-map', '0:s?');
+  args.push('-map', '0:v?', '-map', '0:a?');
+  audio.forEach((_, index) => args.push('-map', `${index + 1}:a:0`));
+  args.push('-map', '0:s?');
   if (format === 'mkv') args.push('-map', '0:t?');
-  tracks.forEach((_, index) => args.push('-map', `${index + 1}:s:0`));
+  tracks.forEach((_, index) => args.push('-map', `${audio.length + index + 1}:s:0`));
   args.push('-map_metadata', '0', '-map_chapters', '0', '-c', 'copy');
   if (format === 'mkv') args.push('-default_mode', 'passthrough');
   if (format === 'mp4') args.push('-c:s', 'mov_text', '-movflags', '+faststart');
+  const existingAudio = sourceStreams.filter((stream) => stream.codec_type === 'audio');
+  // One default at most. A silent source gets its first new track as default.
+  let defaultAudio = audio.findIndex((track) => track.isDefault);
+  if (defaultAudio >= 0) existingAudio.forEach((stream, index) => args.push(`-disposition:a:${index}`, flagsOf(stream, 'default')));
+  else if (!existingAudio.length) defaultAudio = 0;
+  audio.forEach((track, index) => {
+    const output = `a:${existingAudio.length + index}`;
+    if (convertsAudio(track.codec, format)) args.push(`-c:${output}`, 'aac', `-b:${output}`, `${Math.max(192, 64 * (track.channels || 2))}k`);
+    // Moving audio earlier leaves packets before time zero, and the muxer would
+    // delay the whole movie to fit them. Drop them. Seeking the input instead
+    // is off by up to a cluster when copying Matroska, Opus, and Vorbis.
+    if (track.offset < 0) args.push(`-bsf:${output}`, 'noise=drop=abs(pts)-pts:amount=0');
+    args.push(`-metadata:s:${output}`, `language=${track.language}`, `-metadata:s:${output}`, `title=${track.title}`, `-disposition:${output}`, index === defaultAudio ? 'default' : '0');
+    if (format === 'mp4') args.push(`-metadata:s:${output}`, `handler_name=${track.title}`);
+  });
   existing.forEach((stream, index) => {
     // Matroska cannot store MP4 timed text directly. Convert its text while
     // retaining language, title, and disposition. Copy other existing codecs.
     if (format === 'mkv' && stream.codec_name === 'mov_text') args.push(`-c:s:${index}`, 'srt');
-    const flags = Object.entries(stream.disposition || {}).filter(([, enabled]) => enabled).map(([name]) => name).join('+') || '0';
-    args.push(`-disposition:s:${index}`, flags);
+    args.push(`-disposition:s:${index}`, flagsOf(stream));
   });
   tracks.forEach((track, index) => {
     const outputIndex = existing.length + index;
@@ -56,6 +84,13 @@ export function buildMuxArgs({ videoPath, tracks, sourceStreams, format }) {
     if (format === 'mp4') args.push(`-metadata:s:s:${outputIndex}`, `handler_name=${track.title}`);
   });
   return [...args, `/output.${format}`];
+}
+
+export function describeTracks({ subtitles = 0, audio = 0 }) {
+  const parts = [];
+  if (audio) parts.push(`${audio} audio ${audio === 1 ? 'track' : 'tracks'}`);
+  if (subtitles) parts.push(`${subtitles} subtitle ${subtitles === 1 ? 'track' : 'tracks'}`);
+  return parts.join(' and ');
 }
 
 // The 0.12.10 WASM cores can leave FFprobe's exit status at -1 even after

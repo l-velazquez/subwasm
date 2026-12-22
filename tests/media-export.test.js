@@ -64,3 +64,45 @@ test('accepts valid WASM probe reports with an unset status and rejects incomple
   }
   await assert.rejects(probeStreams(engine(1, JSON.stringify(valid)), 'video.mp4', ['-show_streams']), /Could not verify/);
 });
+
+const valueAfter = (args, flag) => args[args.indexOf(flag) + 1];
+const dub = { path: '/media/audio-0.m4a', language: 'spa', title: 'Spanish dub', offset: 0, codec: 'aac', channels: 2 };
+const withAudio = [...sourceStreams, { codec_type: 'audio', codec_name: 'aac', disposition: { default: 1, original: 1 } }];
+
+test('adds audio after the existing audio and copies it without touching the original default', () => {
+  const args = buildMuxArgs({ videoPath: '/video.mkv', tracks, audio: [dub], sourceStreams: withAudio, format: 'mkv' });
+  assert.deepEqual(args.filter((_, index) => args[index - 1] === '-map'), ['0:v?', '0:a?', '1:a:0', '0:s?', '0:t?', '2:s:0', '3:s:0']);
+  assert.equal(valueAfter(args, '-metadata:s:a:1'), 'language=spa');
+  assert.equal(valueAfter(args, '-disposition:a:1'), '0');
+  assert.ok(!args.includes('-disposition:a:0'));
+  assert.ok(!args.includes('-c:a:1'));
+  assert.ok(!args.includes('-itsoffset'));
+});
+
+test('exports audio without subtitles, and makes it the default of a silent video', () => {
+  const args = buildMuxArgs({ videoPath: '/video.mkv', audio: [dub], sourceStreams, format: 'mkv' });
+  assert.equal(valueAfter(args, '-disposition:a:0'), 'default');
+  assert.throws(() => buildMuxArgs({ videoPath: '/video.mkv', sourceStreams, format: 'mkv' }), /at least one/);
+});
+
+test('moves the default to the chosen track and keeps other flags', () => {
+  const args = buildMuxArgs({ videoPath: '/video.mkv', audio: [dub, { ...dub, isDefault: true }], sourceStreams: withAudio, format: 'mkv' });
+  assert.equal(valueAfter(args, '-disposition:a:0'), 'original');
+  assert.equal(valueAfter(args, '-disposition:a:1'), '0');
+  assert.equal(valueAfter(args, '-disposition:a:2'), 'default');
+});
+
+test('converts only the audio MP4 players cannot be relied on to play', () => {
+  const audio = [dub, { ...dub, codec: 'pcm_s16le' }, { ...dub, codec: 'flac', channels: 6 }];
+  const mp4 = buildMuxArgs({ videoPath: '/video.mp4', audio, sourceStreams: withAudio, format: 'mp4' });
+  assert.ok(!mp4.includes('-c:a:1'));
+  assert.deepEqual([valueAfter(mp4, '-c:a:2'), valueAfter(mp4, '-b:a:2')], ['aac', '192k']);
+  assert.equal(valueAfter(mp4, '-b:a:3'), '384k');
+  const mkv = buildMuxArgs({ videoPath: '/video.mp4', audio, sourceStreams: withAudio, format: 'mkv' });
+  assert.ok(!mkv.includes('aac'));
+});
+
+test('reads the language from audio file names', () => {
+  assert.equal(guessLanguage('movie.es.m4a'), 'spa');
+  assert.equal(guessLanguage('Movie French.mp3'), 'fra');
+});
