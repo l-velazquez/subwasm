@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f8fd" />
+    <meta name="description" content="Add an SRT file to an MKV as a selectable subtitle track without re-encoding the video. Do it in your browser, or with FFmpeg or MKVToolNix." />
+    <title>How to Add SRT Subtitles to MKV Without Re-encoding | Subwasm</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href="https://l-velazquez.com/subwasm/add-srt-to-mkv.html" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Subwasm" />
+    <meta property="og:url" content="https://l-velazquez.com/subwasm/add-srt-to-mkv.html" />
+    <meta property="og:title" content="How to Add SRT Subtitles to MKV Without Re-encoding | Subwasm" />
+    <meta property="og:description" content="Add an SRT file to an MKV as a selectable subtitle track without re-encoding the video. Do it in your browser, or with FFmpeg or MKVToolNix." />
+    <meta property="og:image" content="https://l-velazquez.com/subwasm/social-preview.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Subwasm: add subtitles to MKV or MP4 without uploading" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip-link" href="#guide">Skip to guide</a>
+    <header class="topbar">
+      <div class="bar-content">
+        <a class="brand" href="./"><img src="/favicon.svg" alt="" width="38" height="38" />Subwasm</a>
+        <nav aria-label="Main navigation">
+          <a href="./">Open Subwasm</a>
+          <a href="https://github.com/l-velazquez/subwasm" target="_blank" rel="noopener" aria-label="Subwasm on GitHub">
+            <svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 1.5a10.7 10.7 0 0 0-3.39 20.84c.54.1.73-.23.73-.51v-2c-2.98.64-3.6-1.26-3.6-1.26-.49-1.24-1.19-1.57-1.19-1.57-.97-.66.08-.65.08-.65 1.07.08 1.64 1.11 1.64 1.11.95 1.64 2.5 1.17 3.11.9.1-.7.38-1.17.68-1.44-2.37-.27-4.86-1.19-4.86-5.29 0-1.17.42-2.13 1.1-2.88-.1-.27-.47-1.36.11-2.83 0 0 .9-.29 2.94 1.1a10 10 0 0 1 5.36 0c2.04-1.39 2.94-1.1 2.94-1.1.58 1.47.21 2.56.1 2.83.69.75 1.11 1.71 1.11 2.88 0 4.12-2.5 5.02-4.88 5.28.39.33.73.98.73 1.98v2.94c0 .29.2.62.74.51A10.7 10.7 0 0 0 12 1.5Z"/></svg>
+            <span>GitHub</span>
+          </a>
+          <button id="theme-button" aria-label="Dark mode" aria-pressed="false" title="Toggle dark mode">
+            <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.4A9 9 0 0 1 10.6 3.1a9 9 0 1 0 10.3 10.3Z"/></svg>
+            <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="prose" id="guide">
+      <h1>How to add SRT subtitles to MKV without re-encoding</h1>
+      <p class="prose-lead">An MKV file can hold subtitles as separate tracks. Adding an SRT file only means packing it in beside the video, so the picture and sound stay exactly as they were.</p>
+      <p>You can do this in your browser with Subwasm, or on your computer with MKVToolNix or FFmpeg. All three keep your files on your device.</p>
+
+      <h2>In your browser</h2>
+      <ol>
+        <li>Open <a href="./">Subwasm</a> in Chrome, Edge, or another Chromium-based browser.</li>
+        <li>Drop your MKV on the video box and your <code>.srt</code> file on the tracks box. You can add several subtitle files at once.</li>
+        <li>Check the language and label. This is what you will see in your player’s subtitle menu. A file name such as <code>movie.en.srt</code> sets the language for you.</li>
+        <li>Play the preview. If the captions are early or late, change the sync offset.</li>
+        <li>Leave the output format on MKV and select <strong>Export video</strong>, then download the result.</li>
+      </ol>
+      <p>Subtitles, fonts, and chapters already in the MKV are kept. Added subtitles are saved as plain text, so italics and colors in the SRT file are removed. If you need that styling, use one of the methods below.</p>
+      <p><a class="primary" href="./">Add subtitles to a video</a></p>
+
+      <h2>With MKVToolNix</h2>
+      <p><a href="https://mkvtoolnix.download/" rel="noopener">MKVToolNix</a> is a free desktop app for Windows, macOS, and Linux. It suits you if you edit MKV files often or want to remove and reorder tracks. Add the MKV and the SRT file as sources, set the subtitle language, and start multiplexing. Its command-line version does the same:</p>
+      <pre><code>mkvmerge -o output.mkv movie.mkv --language 0:eng movie.en.srt</code></pre>
+
+      <h2>With FFmpeg</h2>
+      <p>If you already have <a href="https://ffmpeg.org/" rel="noopener">FFmpeg</a>, one command is enough:</p>
+      <pre><code>ffmpeg -i movie.mkv -i movie.en.srt -map 0 -map 1 -c copy -metadata:s:s:0 language=eng output.mkv</code></pre>
+      <p><code>-c copy</code> is the part that avoids re-encoding. <code>s:s:0</code> means the first subtitle track in the new file. If the movie already has two subtitle tracks, the one you add is the third, so use <code>s:s:2</code>.</p>
+
+      <h2>If something isn’t right</h2>
+      <h3>The subtitles don’t appear</h3>
+      <p>Subwasm doesn’t turn new subtitles on by default. Start the video and choose the track from your player’s subtitle menu. If there is no such menu, try <a href="https://www.videolan.org/vlc/" rel="noopener">VLC</a>.</p>
+      <h3>The subtitles are out of sync</h3>
+      <p>If they are off by the same amount all the way through, a sync offset fixes it. If they start in time and slowly drift, the SRT file was made for a different version of the video. Look for one that matches yours.</p>
+      <h3>Letters look wrong, or the file is rejected</h3>
+      <p>The SRT file probably uses an older text encoding. Open it in a text editor and save it as UTF-8.</p>
+      <h3>The player can’t open MKV files</h3>
+      <p>Export to MP4 instead. The subtitles stay selectable, but the video and audio must be in a format that MP4 supports, and image-based subtitles only work in MKV.</p>
+    </main>
+    <footer><a href="./">Open Subwasm</a><a href="privacy.html">Privacy</a></footer>
+    <script type="module" src="/src/page.js"></script>
+  </body>
+</html>

@@ -279,17 +279,24 @@ select, .settings input, .caption-search input, .timing-actions button, .transcr
 
 footer { padding: 4px 0 28px; text-align: center; font-size: 14px; color: var(--secondary); }
 footer a { min-height: 40px; padding: 0 12px; }
-dialog p a, .policy p a, .policy li a { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+dialog p a, .prose p a:not(.primary), .prose li a { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
-/* Privacy policy */
-.policy { max-width: 680px; padding: clamp(36px, 6vh, 76px) 0 64px; font-size: 16px; line-height: 1.65; color: var(--secondary); }
-.policy h1, .policy h2, .policy strong { color: var(--ink); }
-.policy h2 { margin: 38px 0 10px; font-size: 21px; }
-.policy p + p, .policy ul + p { margin-top: 14px; }
-.policy ul { margin: 12px 0 0; padding-left: 20px; }
-.policy li + li { margin-top: 10px; }
-.policy .policy-lead { margin-top: 18px; font-size: 18px; line-height: 1.55; color: var(--ink); }
-.policy .policy-date { margin-top: 32px; font-size: 14px; }
+/* Guide, privacy policy, and the text below the workspace */
+.prose { max-width: 680px; padding: clamp(36px, 6vh, 76px) 0 64px; font-size: 16px; line-height: 1.65; color: var(--secondary); }
+.prose h1, .prose h2, .prose h3, .prose strong { color: var(--ink); }
+.prose h2 { margin: 38px 0 10px; font-size: 21px; }
+.prose p + p, .prose ul + p, .prose ol + p, .prose pre + p { margin-top: 14px; }
+.prose h3 { margin: 24px 0 4px; font-size: 17px; letter-spacing: -.02em; }
+.prose ul, .prose ol { margin: 12px 0 0; padding-left: 20px; }
+.prose li + li { margin-top: 10px; }
+.prose .prose-lead { margin-top: 18px; font-size: 18px; line-height: 1.55; color: var(--ink); }
+.prose .prose-date { margin-top: 32px; font-size: 14px; }
+
+.prose code { font: .88em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink); }
+.prose :not(pre) > code { overflow-wrap: anywhere; }
+.prose pre { margin: 14px 0 0; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; }
+.about { margin: 0 auto; padding-bottom: 32px; }
+.about > h2:first-child { margin-top: 0; }
 
 /* Loaded tracks */
 .settings, .transcript { padding-top: 24px; border-top: 1px solid var(--line); }
