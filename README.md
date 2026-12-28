@@ -72,6 +72,12 @@ Select **Files stay on your device** below the editor for browser and storage de
 
 The [privacy policy](privacy.html) is published with the site. Update it, including its date, whenever a change affects what is stored in the browser or which services the page contacts.
 
+## Search and sharing
+
+Every page has a canonical URL and social preview tags that point to `https://l-velazquez.com/subwasm/`. When you add a page, list it in `vite.config.js` and `public/sitemap.xml`; the tests check that they match. If the site moves, update the address in the HTML pages and the sitemap.
+
+The text below the workspace and the [MKV guide](add-srt-to-mkv.html) describe formats and limits. Update them when those change.
+
 ## Deploy to GitHub Pages
 
 The workflow at `.github/workflows/deploy.yml` builds and tests the app, then publishes `dist` with `VITE_BASE_PATH=/subwasm/`.

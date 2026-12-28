@@ -17,7 +17,7 @@ export default defineConfig({
   // Keep FFmpeg's worker import visible to Vite instead of collapsing the
   // package into an optimized dependency whose relative worker URL is lost.
   optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
-  build: { rollupOptions: { input: [page('index.html'), page('privacy.html')] } },
+  build: { rollupOptions: { input: ['index.html', 'add-srt-to-mkv.html', 'privacy.html'].map(page) } },
   worker: { format: 'es' },
   server: { headers: isolationHeaders },
   preview: { headers: isolationHeaders },

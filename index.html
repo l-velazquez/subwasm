@@ -4,9 +4,46 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f7f8fd" />
-    <meta name="description" content="Add selectable subtitle and audio tracks to a video in your browser. No uploads, no account, and no loss of the original quality." />
-    <title>Subwasm — Add subtitles and audio to video</title>
+    <meta name="description" content="Add SRT subtitles and extra audio tracks to MKV or MP4 in your browser. Free, with no upload or account, and the original video is not re-encoded." />
+    <title>Add Subtitles to MKV or MP4 Without Uploading | Subwasm</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href="https://l-velazquez.com/subwasm/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Subwasm" />
+    <meta property="og:url" content="https://l-velazquez.com/subwasm/" />
+    <meta property="og:title" content="Add Subtitles to MKV or MP4 Without Uploading | Subwasm" />
+    <meta property="og:description" content="Add SRT subtitles and extra audio tracks to MKV or MP4 in your browser. Free, with no upload or account, and the original video is not re-encoded." />
+    <meta property="og:image" content="https://l-velazquez.com/subwasm/social-preview.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Subwasm: add subtitles to MKV or MP4 without uploading" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Subwasm",
+        "url": "https://l-velazquez.com/subwasm/",
+        "description": "Add SRT subtitles and extra audio tracks to MKV or MP4 in your browser. Free, with no upload or account, and the original video is not re-encoded.",
+        "image": "https://l-velazquez.com/subwasm/social-preview.jpg",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript and WebAssembly",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "featureList": [
+          "Add SRT subtitles as selectable tracks",
+          "Add extra audio tracks",
+          "Export to MKV or MP4",
+          "Adjust the timing of each track",
+          "Process files on your device without uploading"
+        ]
+      }
+    </script>
   </head>
   <body id="top">
     <a class="skip-link" href="#workbench">Skip to workspace</a>
@@ -32,8 +69,8 @@
 
     <main>
       <div class="intro">
-        <h1>Add subtitles and audio to video</h1>
-        <p>Embed selectable tracks in your video, right in your browser.</p>
+        <h1>Add subtitle and audio tracks to MKV or MP4</h1>
+        <p>Free, in your browser. Your files are never uploaded.</p>
       </div>
 
       <section class="workspace" id="workbench" aria-label="Workspace">
@@ -189,8 +226,41 @@
         <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 3v2M6 8c1.3 3.4 3 5.6 6 7M13 5c-1.3 6-5 10-10 12m10 4 4.5-11L22 21m-7.5-3h6"/></svg>Subtitles and audio</span>
         <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13.5 2-10 12H11l-.5 8 10-12H13z"/></svg>Original quality kept</span>
       </div>
+
+      <section class="prose about" aria-labelledby="about-title">
+        <h2 id="about-title">How to add subtitles to a video</h2>
+        <ol>
+          <li><strong>Add your video.</strong> Choose an MKV, MP4, MOV, WebM, or another common video file.</li>
+          <li><strong>Add your tracks.</strong> Drop in one or more SRT subtitle files, audio files, or both. Each file becomes its own track.</li>
+          <li><strong>Check them.</strong> Set the language and label. If a track is early or late, change its sync offset and watch the preview.</li>
+          <li><strong>Export and download.</strong> Pick the tracks from the subtitle and audio menus in your video player.</li>
+        </ol>
+        <p>For more detail, read <a href="add-srt-to-mkv.html" target="_blank" rel="noopener">how to add SRT subtitles to MKV without re-encoding</a>.</p>
+
+        <h2>Subtitles you can turn on and off</h2>
+        <p>Many online tools draw subtitles into the picture. Those are called hardcoded or burned-in subtitles. They can’t be turned off, and the whole video has to be encoded again.</p>
+        <p>Subwasm adds soft subtitles instead. They are stored next to the video as separate tracks, so you can switch languages or turn them off. The original picture and sound are copied exactly as they are.</p>
+
+        <h2>MKV or MP4?</h2>
+        <ul>
+          <li><strong>MKV</strong> is the safer choice for movies. It keeps the subtitles, fonts, and chapters already in your file, and stores added audio unchanged. Play it in VLC or another player that lets you choose tracks.</li>
+          <li><strong>MP4</strong> plays on more devices. It supports text subtitles only, and added audio such as WAV, FLAC, or Opus is converted to AAC.</li>
+        </ul>
+
+        <h2>Questions</h2>
+        <h3>Are my files uploaded?</h3>
+        <p>No. FFmpeg runs inside your browser and reads the files from your device. See the <a href="privacy.html" target="_blank" rel="noopener">privacy policy</a> for what other services can see.</p>
+        <h3>Can I add more than one language?</h3>
+        <p>Yes. Add as many subtitle and audio files as you need. Tracks already in the video are kept.</p>
+        <h3>Which subtitle formats can I add?</h3>
+        <p>SRT files, up to 5 MB each. ASS and image-based subtitles already inside an MKV are kept when you export to MKV.</p>
+        <h3>Is there a size limit for the video?</h3>
+        <p>There is no fixed limit in browsers that can save the export to disk. You need free space for the finished video and for the copy you download. Other browsers hold the export in memory, and the limit there is 512 MB.</p>
+        <h3>Which browser should I use?</h3>
+        <p>A current version of Chrome, Edge, or another Chromium-based browser on a computer.</p>
+      </section>
     </main>
-    <footer><a href="privacy.html" target="_blank" rel="noopener">Privacy</a></footer>
+    <footer><a href="add-srt-to-mkv.html" target="_blank" rel="noopener">Add SRT to MKV</a><a href="privacy.html" target="_blank" rel="noopener">Privacy</a></footer>
 
     <dialog id="help-dialog" aria-labelledby="how-title">
       <form method="dialog"><button aria-label="Close">×</button></form>
