@@ -49,7 +49,10 @@ function elements(d, start, end, allowed) {
   return list;
 }
 const inside = (d) => { const { b, e } = element(d, 0); return elements(d, b, e); };
-const value = (d, item) => readUint(d, item.b, item.e);
+// Matroska integers take at most 8 bytes. A longer one is damage, and could
+// take minutes to read.
+const integer = (item) => { need(item.e - item.b <= 8, 'Number is too long'); return item; };
+const value = (d, item) => readUint(d, integer(item).b, item.e);
 const text = (d, item) => decode(d.subarray(item.b, item.e)).replace(/\0.*$/s, '');
 const pick = (list, id) => { const found = list.filter((item) => item.id === id); need(found.length <= 1, 'Repeated element'); return found[0]; };
 
@@ -130,7 +133,7 @@ function readTracks(d) {
   });
 }
 // Track UIDs use all 64 bits, more than a number can hold.
-const value64 = (d, item) => [...d.subarray(item.b, item.e)].reduce((total, byte) => total * 256n + BigInt(byte), 0n);
+const value64 = (d, item) => [...d.subarray(integer(item).b, item.e)].reduce((total, byte) => total * 256n + BigInt(byte), 0n);
 
 // Linked files and ordered chapters give the movie another timeline.
 function checkChapters(d, list) {

@@ -8,7 +8,7 @@ const MOOV = ['mvhd', 'iods', 'trak', 'udta', 'meta', 'free', 'skip'];
 const TRAK = ['tkhd', 'edts', 'tref', 'mdia', 'udta', 'meta', 'free', 'skip'];
 const MDIA = ['mdhd', 'hdlr', 'elng', 'minf'];
 const MINF = ['vmhd', 'smhd', 'nmhd', 'gmhd', 'sthd', 'dinf', 'stbl'];
-const STBL = ['stsd', 'stts', 'ctts', 'cslg', 'stsc', 'stsz', 'stz2', 'stco', 'co64', 'stss', 'sdtp', 'sbgp', 'sgpd', 'stps', 'stdp', 'padb', 'subs', 'free'];
+const STBL = ['stsd', 'stts', 'ctts', 'cslg', 'stsc', 'stsz', 'stco', 'co64', 'stss', 'sdtp', 'sbgp', 'sgpd', 'stps', 'stdp', 'padb', 'subs', 'free'];
 const META = ['hdlr', 'ilst', 'keys', 'mhdr', 'free', 'skip'];
 const PARENTS = { trak: TRAK, mdia: MDIA, minf: MINF, stbl: STBL };
 
@@ -120,7 +120,32 @@ function startOf(d, kids, table, scale, movieScale) {
   return start ?? first / scale * 1000;
 }
 
-function readTrack(d, trak, movieScale, inMedia) {
+// Every sample must end inside the media data that its chunk starts in. A file
+// that was cut short can still have a complete header.
+function checkSamples(d, table, chunks, mediaEnd) {
+  const sizes = one(table, 'stsz');
+  const same = readUint(d, sizes.b + 4, sizes.b + 8);
+  const { count, at } = readTable(d, { ...sizes, b: sizes.b + 4 }, same ? 0 : 4);
+  const layout = one(table, 'stsc');
+  const runs = readTable(d, layout, 12);
+  const field = (run, index) => readUint(d, runs.at + 12 * run + 4 * index, runs.at + 12 * run + 4 * index + 4);
+  need(!chunks.length || (runs.count && field(0, 0) === 1), 'Unknown chunk layout');
+  let run = 0;
+  let sample = 0;
+  chunks.forEach((start, chunk) => {
+    while (run + 1 < runs.count && field(run + 1, 0) <= chunk + 1) run += 1;
+    const last = sample + field(run, 1);
+    need(last <= count, 'A sample is missing');
+    let end = start;
+    if (same) end += same * (last - sample);
+    else for (let index = sample; index < last; index += 1) end += readUint(d, at + 4 * index, at + 4 * index + 4);
+    need(end <= mediaEnd(start), 'Sample outside the media data');
+    sample = last;
+  });
+  need(sample === count, 'A sample is missing');
+}
+
+function readTrack(d, trak, movieScale, mediaEnd) {
   const kids = boxes(d, trak.b, trak.e, TRAK);
   checkUserData(d, kids);
   const mdia = boxes(d, one(kids, 'mdia').b, one(kids, 'mdia').e, MDIA);
@@ -150,8 +175,8 @@ function readTrack(d, trak, movieScale, inMedia) {
   const chunks = new Array(count);
   for (let index = 0; index < count; index += 1) {
     chunks[index] = readUint(d, at + index * width, at + (index + 1) * width);
-    need(inMedia(chunks[index]), 'Sample outside the media data');
   }
+  checkSamples(d, table, chunks, mediaEnd);
   const references = kids.filter((item) => item.type === 'tref').flatMap((item) => boxes(d, item.b, item.e));
   const chapters = references.filter((item) => item.type === 'chap')
     .flatMap((item) => Array.from({ length: (item.e - item.b) / 4 }, (_, index) => readUint(d, item.b + 4 * index, item.b + 4 * index + 4)));
@@ -183,7 +208,7 @@ async function readMP4(blob, signal) {
   const ftyp = await read(blob, ftypBox.a, ftypBox.e);
   for (let at = 8; at + 4 <= ftyp.length; at += 4) need(typeAt(ftyp, at) !== 'qt  ', 'QuickTime movie');
   const media = top.filter((item) => item.type === 'mdat');
-  const inMedia = (offset) => media.some((item) => offset >= item.b && offset <= item.e);
+  const mediaEnd = (offset) => media.find((item) => offset >= item.b && offset <= item.e)?.e;
   const moov = await read(blob, moovBox.a, moovBox.e);
   const kids = boxes(moov, 8, moov.length, MOOV);
   checkUserData(moov, kids);
@@ -192,7 +217,7 @@ async function readMP4(blob, signal) {
   need(mvhd.e - mvhd.a === (header.long ? 120 : 108), 'Unusual movie header');
   const scale = readUint(moov, header.at, header.at + 4);
   need(scale > 0, 'No timescale');
-  const tracks = kids.filter((item) => item.type === 'trak').map((item) => readTrack(moov, item, scale, inMedia));
+  const tracks = kids.filter((item) => item.type === 'trak').map((item) => readTrack(moov, item, scale, mediaEnd));
   need(new Set(tracks.map((track) => track.id)).size === tracks.length && tracks.every((track) => track.id > 0), 'Repeated track number');
   // A text track that lists chapters is not a subtitle.
   const chapters = new Set(tracks.flatMap((track) => track.chapters));

@@ -222,6 +222,9 @@ test('MP4: handles unusual layouts and refuses unknown boxes', options, () => wo
     sidx: blob(ftyp.data, moveOffsets(moov.data, (offset) => offset - mdat.at + ftyp.data.length + moov.data.length + 8), box('sidx'), mdat.data),
     mfra: blob(source, box('mfra')), uuid: blob(source, box('uuid', Buffer.alloc(16))), 'trailing text': blob(source, 'hello'), 'trailing zeros': blob(source, Buffer.alloc(64)),
     'cut short': blob(source.subarray(0, -1000)), 'cut in headers': blob(source.subarray(0, 3000)), 'two headers': blob(source, moov.data),
+    // Complete headers and valid chunk starts, but the last samples are gone.
+    'cut inside the media': blob(ftyp.data, moveOffsets(moov.data, (offset) => offset - mdat.at + ftyp.data.length + moov.data.length), box('mdat', payload.subarray(0, -1))),
+    'compact sizes': withMoov(rename(moov.data, 'stsz', 'stz2')),
     'offset outside': blob(ftyp.data, moveOffsets(moov.data, (offset) => offset + 5_000_000), mdat.data),
   };
   for (const [name, file] of Object.entries(refused)) assert.equal(await splice(file, 'mp4'), null, name);
@@ -334,6 +337,8 @@ test('MKV: handles unusual layouts and refuses unknown elements', options, () =>
     'no index': build({ noIndex: true }), 'too many tracks': build({ trackList: addTo(tracks, '1654ae6b', ...extraTracks) }),
     'encrypted track': build({ trackList: editEntry(el('6d80', el('6240', el('5033', [1]), el('5035', el('47e1', [5]))))) }), 'track clock': build({ trackList: editEntry(el('23314f', Buffer.from('3ff8000000000000', 'hex'))) }),
     'unknown codec': build({ trackList: addTo(tracks, '1654ae6b', el('ae', el('d7', [9]), el('73c5', [9]), el('83', [17]), el('86', 'S_KATE'))) }),
+    // Reading a number this long byte by byte would freeze the page.
+    'huge track ID': build({ trackList: addTo(tracks, '1654ae6b', el('ae', el('d7', [9]), el('73c5', Buffer.alloc(4_000_000, 1)), el('83', [17]), el('86', 'S_TEXT/UTF8'))) }),
     'unknown element': build({ before: [el('1f43b676')] }), 'reordered clusters': build({ body: clusters.map((item) => item.data).reverse() }), 'two track lists': build({ before: [tracks.data] }),
     'cut short': data.subarray(0, -1000), 'cut in headers': data.subarray(0, 600), 'trailing data': Buffer.concat([data, Buffer.from('extra')]), 'second segment': Buffer.concat([data, data.subarray(header.length)]),
     'unknown cluster size': build({ edit: (parts) => parts.map((part) => { if (part !== clusters.at(-1).data) return part; const copy = Buffer.from(el('1f43b675', clusters.at(-1).body)); copy.fill(0xff, 5, 12); return copy; }) }),
