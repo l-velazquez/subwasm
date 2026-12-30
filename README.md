@@ -79,6 +79,16 @@ An export through FFmpeg needs free browser storage of about the size of the sou
 
 Select **Files stay on your device** below the editor for browser and storage details. JSPI is only reported in these details; the shipped core uses its worker API. Some input containers can be processed by FFmpeg even when the browser cannot play them in the preview.
 
+## Repeat visits and offline use
+
+A service worker (`src/service-worker.js`) keeps the app's pages, scripts, styles, interface fonts, icons, and sample poster in a cache, about 0.3 MB. Later visits open from it without waiting for the network. `vite.config.js` writes `dist/sw.js` with the list of files and their hashes, so new pages and assets are included automatically. `npm run dev` never registers it; `npm run preview` does.
+
+- **Updates.** Each visit shows the installed version and checks for a new one in the background. The first page load after a deploy therefore shows the previous version, and the next one shows the new version once it has finished downloading. A version is installed only if every file matches its hash; otherwise the current one stays and the next visit tries again. The page is never reloaded for an update.
+- **Open tabs.** A tab opened before a deploy still finds its own files, because older versions are removed only when a visit starts with no other Subwasm tab open.
+- **Not cached.** Your files, the sample video, the Noto Sans caption font, and anything from another site go through the browser as before.
+- **Offline.** The pages open, and you can add files and preview them. Exporting works offline only if FFmpeg is still in the browser's HTTP cache from an earlier export. The sample needs a connection, and captions in the preview may use a fallback font.
+- **Removing it.** Set `RETIRE_WORKER` to `true` in `vite.config.js` and deploy. Returning browsers then delete the cache and the worker. Keep that deployed: removing `sw.js` instead leaves the old version running.
+
 ## Privacy
 
 The [privacy policy](privacy.html) is published with the site. Update it, including its date, whenever a change affects what is stored in the browser or which services the page contacts.
