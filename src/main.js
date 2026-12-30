@@ -501,7 +501,9 @@ async function createEngine(useThreads, signal) {
     signal.throwIfAborted();
     // Some embedded browsers can initialize the pthread core but fail when
     // the first command actually starts. Exercise it before choosing a core.
-    if (await ffmpeg.exec(['-version']) !== 0) throw new Error('The FFmpeg engine did not pass its startup check.');
+    // Not with -version: it leaves the engine sending every log line, whatever
+    // the level, until the worker ends. -L only prints the license.
+    if (await ffmpeg.exec(['-L']) !== 0) throw new Error('The FFmpeg engine did not pass its startup check.');
     signal.throwIfAborted();
     return ffmpeg;
   } catch (error) {
