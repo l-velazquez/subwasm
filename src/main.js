@@ -5,7 +5,7 @@ import sampleSrt from './sunset.en.srt?raw';
 import { SAMPLE } from './sample.js';
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
 import engineWorkerURL from './engine-worker.js?worker&url';
-import { DISK_OUTPUT } from './engine-protocol.js';
+import { DIRECT_OUTPUT, DISK_OUTPUT, FAILURES, failureCode } from './engine-protocol.js';
 import { keepForOffline } from './offline.js';
 import { DOWNLOAD_GRACE, openSession, removeAbandoned, removeFile } from './storage.js';
 import { bindTheme } from './theme.js';
@@ -13,6 +13,7 @@ import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, endsAfterZero, 
 import { getTranscriptPage } from './transcript.js';
 import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, convertsAudio, describeTracks, probeStreams } from './media-export.js';
 import { createAudioPreview } from './audio-preview.js';
+import { createProgress, expectedBytes, formatTimeLeft } from './progress.js';
 import { spliceSubtitles } from './splice.js';
 
 const sampleURL = `${import.meta.env.BASE_URL}demo/sunset.mp4`;
@@ -21,14 +22,15 @@ const SAMPLE_ERROR = 'The sample couldn’t load. Check your connection and try 
 const CORE_VERSION = '0.12.10';
 const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ac3', '.eac3', '.ec3', '.dts', '.opus', '.ogg', '.oga', '.mka', '.aif', '.aiff', '.wma'];
 const MEMORY_FALLBACK_LIMIT = 512 * 1024 * 1024;
+const SAVE_BLOCK = 8 * 1024 * 1024;
 const elements = Object.fromEntries([
   'video-input', 'track-input', 'video-dropzone', 'track-dropzone', 'video-file-state', 'track-file-state',
   'video-preview', 'audio-preview', 'audio-options', 'audio-default', 'audio-listen', 'audio-note', 'preview-stage', 'player', 'cc', 'video-details', 'preview-badge', 'preview-error',
-  'caption-layer', 'caption-text', 'caption-offset', 'export-format', 'format-help',
+  'caption-layer', 'caption-text', 'caption-offset', 'export-format', 'format-help', 'save-field', 'save-to', 'save-help',
   'cue-summary', 'cue-list', 'output-name', 'process-button', 'process-button-label', 'process-hint',
   'runtime-summary', 'workspace-status',
   'processing-overlay', 'processing-title', 'processing-detail', 'progress-track', 'progress-fill', 'progress-label', 'log-label', 'cancel-button',
-  'result-card', 'completed-detail', 'download-link', 'clear-button', 'demo-button', 'demo-label', 'toast', 'toast-message', 'toast-close',
+  'result-card', 'result-title', 'completed-detail', 'download-link', 'clear-button', 'demo-button', 'demo-label', 'toast', 'toast-message', 'toast-close',
   'transcript',
   'caption-search', 'transcript-pagination', 'caption-page-status', 'caption-page-prev', 'caption-page-next',
   'offset-earlier', 'offset-later', 'offset-reset', 'offset-error',
@@ -43,7 +45,7 @@ const state = {
   storageReady: null, session: null,
   validationToken: { video: 0, track: 0 }, validating: { video: false, track: false }, previewURL: null, outputURL: null, outputBlob: null, outputName: null, outputFile: null, outputReadsSource: false, downloadedAt: 0,
   processing: false, controller: null, saving: false, demoLoading: false, demoToken: 0,
-  duration: null, progress: 0, encoding: false, logLines: [], toastTimer: null,
+  duration: null, progress: 0, trackBytes: null, encoding: false, logLines: [], toastTimer: null,
   transcriptPage: 0, transcriptPageCount: 1,
 };
 const engineAssets = new WeakMap();
@@ -52,6 +54,9 @@ let audioPreview;
 
 const subtitleTracks = () => state.tracks.filter((track) => track.kind === 'subtitle');
 const audioTracks = () => state.tracks.filter((track) => track.kind === 'audio');
+// Only Chromium can write to a file the person picks before it is finished.
+const canSaveDirectly = () => Boolean(state.session) && typeof window.showSaveFilePicker === 'function';
+const savesDirectly = () => canSaveDirectly() && elements.saveTo.value === 'direct';
 const addedCounts = () => ({ subtitles: subtitleTracks().length, audio: audioTracks().length });
 
 function formatBytes(bytes) {
@@ -92,13 +97,14 @@ async function prepareStorage() {
   try {
     state.session = await openSession(navigator.storage, navigator.locks);
     setSignal('signal-opfs', 'ready', 'saves to disk');
-    elements.runtimeSummary.textContent = 'Your video is read directly from your device. If FFmpeg is needed, the finished file is written to this browser’s private storage until you download it. Otherwise it is put together from the original as you save it.';
+    elements.runtimeSummary.textContent = 'Your video is read directly from your device. If FFmpeg is needed, the finished file is written to this browser’s private storage until you download it. Otherwise it is put together from the original as you save it. If you choose a location first, it is written straight there.';
     void clearAbandoned();
   } catch {
     state.session = null;
     setSignal('signal-opfs', 'warning', 'memory only');
     elements.runtimeSummary.textContent = 'This browser can’t write to its private storage, so exports are held in memory. Videos up to 512 MB are supported.';
   }
+  elements.saveField.hidden = !canSaveDirectly();
 }
 
 async function clearAbandoned() {
@@ -223,6 +229,10 @@ function syncControls() {
   elements.trackDropzone.setAttribute('aria-disabled', String(elements.trackInput.disabled));
   elements.captionOffset.disabled = locked || !tracksReady;
   elements.exportFormat.disabled = locked;
+  elements.saveTo.disabled = locked;
+  elements.saveHelp.textContent = savesDirectly()
+    ? 'The video is written straight to the file you choose, such as one on an external drive. It needs room for one copy.'
+    : 'The video is ready to download when the export finishes. Adding audio or changing the format needs room for two copies on the way. For a large movie, choose a location instead.';
   elements.formatHelp.textContent = state.settings.format === 'mkv' ? 'MKV keeps every audio and subtitle format as it is. Play it in VLC or another player that lets you choose tracks.' : 'MP4 converts text subtitles to selectable timed text. Added audio such as WAV, FLAC, and Opus becomes AAC, which takes longer. Image-based subtitles need MKV. Source video and audio must be MP4-compatible.';
   elements.downloadLink.setAttribute('aria-disabled', String(state.saving));
   for (const button of elements.cueList.querySelectorAll('button')) button.disabled = state.processing || !state.video;
@@ -336,7 +346,7 @@ function updateCaption() {
 }
 
 function markExportChanged() {
-  if (!state.outputURL) return;
+  if (elements.resultCard.hidden) return;
   invalidateOutput();
   setStatus('Tracks changed. Export again to save the updated video.');
 }
@@ -506,11 +516,14 @@ async function createEngine(useThreads, signal) {
       state.logLines.push(message);
       if (state.logLines.length > 80) state.logLines.shift();
       const match = message.match(/time=(\d+):(\d+):(\d+(?:[.,]\d+)?)/);
-      if (match && state.duration) setProgress(Math.min(.95, (Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3].replace(',', '.'))) / state.duration * .95));
+      if (match && state.duration && !state.trackBytes) setProgress(Math.min(.95, (Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3].replace(',', '.'))) / state.duration * .95));
     });
-    ffmpeg.on('progress', ({ progress, time }) => {
+    ffmpeg.on('progress', ({ progress, time, written }) => {
       if (!state.processing || !state.encoding) return;
-      if (state.duration && Number.isFinite(time)) setProgress(Math.min(.95, time / 1_000_000 / state.duration * .95));
+      // FFmpeg's own time follows whichever track is furthest ahead, and a
+      // sparse subtitle track runs far ahead of the video. Count bytes instead.
+      if (state.trackBytes) { if (written) state.trackBytes(written); }
+      else if (state.duration && Number.isFinite(time)) setProgress(Math.min(.95, time / 1_000_000 / state.duration * .95));
       else if (Number.isFinite(progress)) setProgress(Math.min(.95, Math.max(0, progress) * .95));
     });
     await Promise.race([
@@ -587,34 +600,78 @@ async function mountSources(ffmpeg) {
 
 function exportSize() { return audioTracks().reduce((total, track) => total + track.file.size, state.video.size); }
 
-async function hasRoomFor(bytes) {
-  try {
-    const { quota, usage } = await navigator.storage.estimate();
-    return quota - usage > bytes * 1.02;
-  } catch { return true; }
-}
-
 // Prefer writing to disk. Small exports can fall back to browser memory.
-async function openOutput(ffmpeg, path) {
+async function openOutput(ffmpeg, path, destination) {
+  if (destination) return openDestination(ffmpeg, path, destination);
   const size = exportSize();
   let roomy = true;
   if (state.session) {
-    roomy = await hasRoomFor(size);
-    if (roomy) {
-      const { directory } = state.session;
-      const name = `output-${crypto.randomUUID()}`;
-      try {
-        const handle = await directory.getFileHandle(name, { create: true });
-        await ffmpeg.mount(DISK_OUTPUT, { handle }, path);
-        return { path, name, handle };
-      } catch { await removeFile(directory, name); }
+    const { directory } = state.session;
+    const name = `output-${crypto.randomUUID()}`;
+    try {
+      const handle = await directory.getFileHandle(name, { create: true });
+      await ffmpeg.mount(DISK_OUTPUT, { handle, size }, path);
+      return { path, name, handle };
+    } catch (error) {
+      roomy = !String(error).includes('QuotaExceededError');
+      await removeFile(directory, name);
     }
   }
   if (size > MEMORY_FALLBACK_LIMIT) {
     throw new Error(roomy ? 'This browser can’t save large exports to disk. Try a video smaller than 512 MB or another browser.'
-      : `There isn’t enough browser storage for this export. Free about ${formatBytes(size)} of disk space, then try again.`);
+      : `There isn’t enough browser storage for this export. Free about ${formatBytes(size)} of disk space${canSaveDirectly() ? ', or set “Save to” to a location you choose' : ''}, then try again.`);
   }
   return { path };
+}
+
+async function openDestination(ffmpeg, path, destination) {
+  const { directory } = state.session;
+  const name = `control-${crypto.randomUUID()}`;
+  try {
+    const control = await directory.getFileHandle(name, { create: true });
+    await ffmpeg.mount(DIRECT_OUTPUT, { destination: destination.handle, control }, path);
+    return { path, name, destination };
+  } catch (cause) {
+    await removeFile(directory, name);
+    throw new Error('This browser can’t save straight to that location. Choose another, or set “Save to” to “Download when ready”.', { cause });
+  }
+}
+
+// Asks where to save before the export starts, while the click still counts.
+async function pickDestination(outputName) {
+  const { format } = state.settings;
+  state.saving = true;
+  syncControls();
+  try {
+    const handle = await window.showSaveFilePicker({ suggestedName: outputName, types: [{ description: 'Video', accept: { [mediaType(format)]: [`.${format}`] } }] });
+    const { size, lastModified } = await handle.getFile();
+    return { handle, size, lastModified };
+  } finally { state.saving = false; syncControls(); }
+}
+
+// Remove an unfinished file, but never one this export has not changed.
+async function discardDestination({ handle, size, lastModified }) {
+  try {
+    const file = await handle.getFile();
+    if (file.size && file.size === size && file.lastModified === lastModified) return;
+    await removeFile({ removeEntry: () => handle.remove() }, handle.name);
+  } catch { /* It was moved, or its drive was disconnected. */ }
+}
+
+function mediaType(format) { return format === 'mkv' ? 'video/x-matroska' : 'video/mp4'; }
+
+// A directly saved file has to be closed before anything can read it back.
+async function verifySaved(ffmpeg, output, format) {
+  await ffmpeg.unmount(output.path);
+  const file = await output.destination.handle.getFile();
+  const name = `saved.${format}`;
+  try { await ffmpeg.createDir('/saved'); } catch { /* Directory exists. */ }
+  if (!await ffmpeg.mount(FFFSType.WORKERFS, { blobs: [{ name, data: file }] }, '/saved')) throw new Error('The saved file could not be checked.');
+  try {
+    const { streams } = await probeStreams(ffmpeg, `/saved/${name}`, ['-show_entries', 'stream=index,codec_type']);
+    return { file, counts: verifyTracks(streams) };
+  }
+  finally { await ffmpeg.unmount('/saved'); }
 }
 
 async function readOutput(ffmpeg, output, type) {
@@ -626,6 +683,9 @@ async function readOutput(ffmpeg, output, type) {
 
 function explainExportError(error) {
   const message = error?.message || String(error || '');
+  if (/chosen location/.test(message)) return message.includes('ran out of space')
+    ? 'The location you chose ran out of space. Free some space or choose another location, then export again.'
+    : 'The location you chose stopped accepting data. Check that the drive is connected, then export again.';
   if (message.includes('QuotaExceededError')) return 'The browser ran out of storage while saving your video. Free some disk space, then export again.';
   if (/Disk(Write|Read)Error/.test(message)) return 'The browser could not save your video to its storage. Check your free disk space, then export again.';
   if (/NotReadableError|NotFoundError/.test(message)) return 'One of your files can no longer be read. It may have been moved, renamed, or changed. Choose it again.';
@@ -653,6 +713,7 @@ async function inspectAudio(ffmpeg, audio) {
     if (duration > 0 && track.offset <= -duration) throw new Error(`The sync offset moves all of ${track.title} before the video starts. Choose a later time.`);
     track.codec = stream.codec_name;
     track.channels = stream.channels;
+    track.duration = duration;
   }
 }
 
@@ -689,6 +750,16 @@ function setProgress(value, reset = false) {
   elements.progressTrack.setAttribute('aria-valuenow', percent);
 }
 
+// Fill the bar from bytes written, and show the speed and time left.
+function countBytes(total) {
+  const measure = createProgress(total);
+  return (written) => {
+    const { fraction, speed, secondsLeft } = measure(written, performance.now());
+    setProgress(fraction * .95);
+    if (speed) elements.logLabel.textContent = `${formatBytes(speed)}/s${secondsLeft === null ? '' : ` · ${formatTimeLeft(secondsLeft)}`}`;
+  };
+}
+
 async function cleanupEngineFiles(ffmpeg, mount) {
   if (!ffmpeg?.loaded) return;
   if (mount?.mounted) { try { await ffmpeg.unmount('/media'); } catch { /* Mount was removed. */ } }
@@ -704,23 +775,68 @@ function showResult(blob, outputName, counts) {
   elements.downloadLink.href = state.outputURL;
   elements.downloadLink.download = outputName;
   elements.downloadLink.textContent = 'Download ↓';
+  elements.downloadLink.hidden = false;
+  elements.resultTitle.textContent = 'Your video is ready';
   elements.completedDetail.textContent = `${formatBytes(blob.size)} with ${describeTracks(counts)}.`;
   elements.resultCard.hidden = false;
   setProgress(1);
   setStatus(`${outputName} is ready. Download it, then choose audio and subtitles in your player.`, 'success');
 }
 
+function showSaved(size, outputName, counts) {
+  elements.downloadLink.hidden = true;
+  elements.resultTitle.textContent = 'Your video is saved';
+  elements.completedDetail.textContent = `${outputName} · ${formatBytes(size)} with ${describeTracks(counts)}.`;
+  elements.resultCard.hidden = false;
+  setProgress(1);
+  setStatus(`${outputName} is saved. Choose audio and subtitles in your player.`, 'success');
+}
+
+// Copies a result made without FFmpeg to the chosen file.
+async function saveBlob(blob, { handle }, signal) {
+  let writable;
+  try {
+    writable = await handle.createWritable();
+    state.trackBytes = countBytes(blob.size);
+    for (let at = 0; at < blob.size; at += SAVE_BLOCK) {
+      signal.throwIfAborted();
+      await writable.write(blob.slice(at, at + SAVE_BLOCK));
+      state.trackBytes(Math.min(blob.size, at + SAVE_BLOCK));
+    }
+    signal.throwIfAborted();
+    elements.processingTitle.textContent = 'Finishing your video';
+    elements.logLabel.textContent = 'Saving';
+    await writable.close();
+  } catch (error) {
+    if (writable) { try { await writable.abort(); } catch { /* Stream is already closed. */ } }
+    signal.throwIfAborted();
+    // The original is read while saving, so it may be the one that failed.
+    if (!await isReadable(state.video.file)) throw error;
+    const [name, message] = FAILURES[failureCode(error)];
+    throw new DOMException(message, name);
+  }
+}
+
 // Subtitles alone can often be added without FFmpeg. Returns false when they
 // can’t, so the export continues the usual way.
-async function exportWithoutEngine(outputName, signal) {
+async function exportWithoutEngine(outputName, signal, destination) {
   if (audioTracks().length) return false;
   const tracks = subtitleTracks().map(({ cues, offset, language, title }) => ({ cues: shiftCues(cues, offset), language, title }));
-  const result = await spliceSubtitles({ file: state.video.file, tracks, format: state.settings.format, signal, onProgress: (value) => setProgress(value * .95) });
+  const result = await spliceSubtitles({ file: state.video.file, tracks, format: state.settings.format, signal, onProgress: (value) => { if (!destination) setProgress(value * .95); } });
   signal.throwIfAborted();
   if (!result) { setProgress(0, true); return false; }
   state.sourceStreams = result.sourceStreams;
   const counts = verifyTracks(result.streams);
   renderExistingTracks();
+  if (destination) {
+    elements.processingTitle.textContent = 'Saving your video';
+    elements.processingDetail.textContent = 'Copying your video and audio without re-encoding.';
+    setStatus('Saving to the location you chose. Keep this tab open.');
+    await saveBlob(result.blob, destination, signal);
+    signal.throwIfAborted();
+    showSaved(result.blob.size, outputName, counts);
+    return true;
+  }
   showResult(result.blob, outputName, counts);
   state.outputReadsSource = true;
   return true;
@@ -728,7 +844,16 @@ async function exportWithoutEngine(outputName, signal) {
 
 async function processVideo() {
   if (elements.processButton.disabled || state.processing) return;
-  const outputName = updateOutputName();
+  let outputName = updateOutputName();
+  let destination = null;
+  if (savesDirectly()) {
+    try { destination = await pickDestination(outputName); }
+    catch (error) {
+      if (error.name !== 'AbortError') showToast('That location can’t be used. Choose another one.');
+      return;
+    }
+    outputName = destination.handle.name;
+  }
   state.controller = new AbortController();
   const { signal } = state.controller;
   state.processing = true; state.encoding = false; state.duration = null; state.logLines = [];
@@ -748,7 +873,7 @@ async function processVideo() {
   let succeeded = false;
   try {
     for (const { file } of [state.video, ...audioTracks()]) await assertReadable(file);
-    succeeded = await exportWithoutEngine(outputName, signal);
+    succeeded = await exportWithoutEngine(outputName, signal, destination);
     if (succeeded) return;
     elements.processingTitle.textContent = 'Starting your local engine';
     elements.processingDetail.textContent = 'The engine is downloaded once per visit. Your files stay on your device.';
@@ -769,11 +894,14 @@ async function processVideo() {
       ? 'Converting added audio to AAC for MP4. A full movie can take a few minutes.'
       : 'Copying your video and audio without re-encoding.';
     elements.logLabel.textContent = state.ffmpegMode;
-    output = await openOutput(ffmpeg, `/output.${format}`);
+    output = await openOutput(ffmpeg, `/output.${format}`, destination);
     signal.throwIfAborted();
+    // Files saved directly cannot be read back, which `faststart` has to do.
+    const faststart = !destination;
+    state.trackBytes = output.name ? countBytes(expectedBytes({ videoSize: state.video.size, audio: mount.audio, format, faststart: faststart && format === 'mp4' })) : null;
     state.encoding = true;
     setStatus('Adding your tracks on your device. Keep this tab open.');
-    const code = await ffmpeg.exec(buildMuxArgs({ videoPath: mount.videoPath, tracks: subtitleTracks(), audio: mount.audio, sourceStreams: state.sourceStreams, format }));
+    const code = await ffmpeg.exec(buildMuxArgs({ videoPath: mount.videoPath, tracks: subtitleTracks(), audio: mount.audio, sourceStreams: state.sourceStreams, format, faststart }));
     state.encoding = false;
     signal.throwIfAborted();
     if (code !== 0) throw new Error('The container could not keep these source codecs. Try MKV for broader compatibility, or another source video. No tracks were deliberately dropped.');
@@ -781,10 +909,17 @@ async function processVideo() {
     elements.processingDetail.textContent = 'Checking that every track is in the finished video.';
     elements.logLabel.textContent = `Finalizing ${state.settings.format.toUpperCase()}`;
     setProgress(.97);
+    if (destination) {
+      const { file, counts } = await verifySaved(ffmpeg, output, format);
+      signal.throwIfAborted();
+      showSaved(file.size, outputName, counts);
+      succeeded = true;
+      return;
+    }
     const { streams } = await probeStreams(ffmpeg, output.path, ['-show_entries', 'stream=index,codec_type']);
     signal.throwIfAborted();
     const counts = verifyTracks(streams);
-    const blob = await readOutput(ffmpeg, output, format === 'mkv' ? 'video/x-matroska' : 'video/mp4');
+    const blob = await readOutput(ffmpeg, output, mediaType(format));
     signal.throwIfAborted();
     if (!blob.size) throw new Error('The export was empty. Try another source video.');
     showResult(blob, outputName, counts);
@@ -802,14 +937,16 @@ async function processVideo() {
     state.ffmpeg = null;
   } finally {
     state.encoding = false;
+    state.trackBytes = null;
     await cleanupEngineFiles(ffmpeg, mount);
-    if (!succeeded && output?.name) void removeFile(state.session.directory, output.name);
+    if (!succeeded && destination) await discardDestination(destination);
+    if ((!succeeded || destination) && output?.name) void removeFile(state.session.directory, output.name);
     state.processing = false;
     state.controller = null;
     elements.processingOverlay.hidden = true;
     syncControls();
     updateCaption();
-    if (succeeded) elements.downloadLink.focus();
+    if (succeeded && !destination) elements.downloadLink.focus();
     else elements.processButton.focus();
   }
 }
@@ -987,6 +1124,7 @@ function bindEvents() {
     elements.demoButton.focus({ preventScroll: true });
   });
   elements.demoButton.addEventListener('click', () => { void loadDemo(); });
+  elements.saveTo.addEventListener('change', syncControls);
   elements.captionSearch.addEventListener('input', () => { state.transcriptPage = 0; renderCaptionRows(); });
   for (const [button, direction] of [[elements.captionPagePrev, -1], [elements.captionPageNext, 1]]) {
     button.addEventListener('click', () => {

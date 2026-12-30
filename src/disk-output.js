@@ -13,11 +13,13 @@ const NO_SPACE_COUNT = 2 ** 32 - 8;
 // FFmpeg normally writes its result to an in-memory file, which cannot be
 // handed to the page above about 2 GB. Back that one file with a synchronous
 // OPFS handle instead, so finished chunks go straight to disk.
-export function attachDiskOutput(FS, path, access) {
+// `onWrite` receives the total number of bytes written, including rewrites.
+export function attachDiskOutput(FS, path, access, onWrite = () => {}) {
   const pending = new Uint8Array(WRITE_BUFFER);
   let pendingAt = 0;
   let pendingLength = 0;
   let size = 0;
+  let total = 0;
 
   function store(bytes, position) {
     let written = 0;
@@ -54,9 +56,11 @@ export function attachDiskOutput(FS, path, access) {
   const output = {
     error: null,
     flush() { keepError(flushPending); },
+    // Saving straight to a chosen file closes asynchronously, so wait for it.
     close() {
       try { keepError(() => { flushPending(); access.flush(); }); }
-      finally { access.close(); }
+      catch (error) { void Promise.resolve(access.close()).catch(() => {}); throw error; }
+      return access.close();
     },
   };
 
@@ -94,6 +98,8 @@ export function attachDiskOutput(FS, path, access) {
         pendingLength += length;
       }
       size = Math.max(size, position + length);
+      total += length;
+      onWrite(total);
       return length;
     }),
     // Lets FFmpeg see a failed write when it closes the file.

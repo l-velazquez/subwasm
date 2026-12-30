@@ -31,11 +31,13 @@ export function validOffset(value) {
 const MP4_AUDIO = ['aac', 'mp3', 'ac3', 'eac3', 'alac'];
 export function convertsAudio(codec, format) { return format === 'mp4' && !MP4_AUDIO.includes(codec); }
 
+export function audioKbps(track) { return Math.max(192, 64 * (track.channels || 2)); }
+
 function flagsOf(stream, without) {
   return Object.entries(stream.disposition || {}).filter(([name, enabled]) => enabled && name !== without).map(([name]) => name).join('+') || '0';
 }
 
-export function buildMuxArgs({ videoPath, tracks = [], audio = [], sourceStreams, format }) {
+export function buildMuxArgs({ videoPath, tracks = [], audio = [], sourceStreams, format, faststart = true }) {
   if (!['mkv', 'mp4'].includes(format)) throw new Error('Choose MKV or MP4.');
   if (!tracks.length && !audio.length) throw new Error('Add at least one subtitle or audio track.');
   const existing = sourceStreams.filter((stream) => stream.codec_type === 'subtitle');
@@ -55,7 +57,9 @@ export function buildMuxArgs({ videoPath, tracks = [], audio = [], sourceStreams
   tracks.forEach((_, index) => args.push('-map', `${audio.length + index + 1}:s:0`));
   args.push('-map_metadata', '0', '-map_chapters', '0', '-c', 'copy');
   if (format === 'mkv') args.push('-default_mode', 'passthrough');
-  if (format === 'mp4') args.push('-c:s', 'mov_text', '-movflags', '+faststart');
+  if (format === 'mp4') args.push('-c:s', 'mov_text');
+  // This moves the index to the front, which means reading the file back.
+  if (format === 'mp4' && faststart) args.push('-movflags', '+faststart');
   const existingAudio = sourceStreams.filter((stream) => stream.codec_type === 'audio');
   // One default at most. A silent source gets its first new track as default.
   let defaultAudio = audio.findIndex((track) => track.isDefault);
@@ -63,7 +67,7 @@ export function buildMuxArgs({ videoPath, tracks = [], audio = [], sourceStreams
   else if (!existingAudio.length) defaultAudio = 0;
   audio.forEach((track, index) => {
     const output = `a:${existingAudio.length + index}`;
-    if (convertsAudio(track.codec, format)) args.push(`-c:${output}`, 'aac', `-b:${output}`, `${Math.max(192, 64 * (track.channels || 2))}k`);
+    if (convertsAudio(track.codec, format)) args.push(`-c:${output}`, 'aac', `-b:${output}`, `${audioKbps(track)}k`);
     // Moving audio earlier leaves packets before time zero, and the muxer would
     // delay the whole movie to fit them. Drop them. Seeking the input instead
     // is off by up to a cluster when copying Matroska, Opus, and Vorbis.

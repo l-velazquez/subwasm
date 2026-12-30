@@ -254,7 +254,7 @@ select, .settings input, .caption-search input, .timing-actions button, .transcr
   font-size: 14px;
   font-weight: 500;
 }
-#export-format { appearance: none; min-width: 102px; padding-right: 36px; font-weight: 650; }
+#export-format, #save-to { appearance: none; min-width: 102px; padding-right: 36px; font-weight: 650; }
 .info { color: var(--secondary); width: 32px; height: 38px; margin-left: -9px; }
 .info svg { width: 18px; height: 18px; }
 #output-name { flex: 1 1 100px; text-align: right; color: var(--secondary); font-size: 14px; }
@@ -331,7 +331,7 @@ dialog p a, .prose p a:not(.primary), .prose li a { display: inline; color: var(
 .transcript-pagination button { width: 38px; height: 36px; margin-left: 8px; font-size: 18px; }
 
 /* Help and messages */
-dialog, #format-help {
+dialog, #format-help, #save-help {
   width: min(92%, 476px);
   color: var(--ink);
   background: var(--surface);
@@ -348,10 +348,10 @@ dialog li { margin-bottom: 18px; padding-left: 5px; }
 dialog li::marker { font-weight: 700; color: var(--accent); }
 dialog form button, #toast-close { font-size: 24px; width: 35px; height: 35px; flex-shrink: 0; }
 dialog form button { position: absolute; top: 25px; right: 20px; }
-dialog p, #format-help { font-size: 15px; line-height: 1.55; color: var(--secondary); }
-#format-help { font-weight: 450; padding: 18px; width: min(92%, 360px); }
+dialog p, #format-help, #save-help { font-size: 15px; line-height: 1.55; color: var(--secondary); }
+#format-help, #save-help { font-weight: 450; padding: 18px; width: min(92%, 360px); }
 @supports (position-area: top) {
-  #format-help { inset: auto; position-area: top; margin: 12px; position-try-fallbacks: flip-block; }
+  #format-help, #save-help { inset: auto; position-area: top; margin: 12px; position-try-fallbacks: flip-block; }
 }
 .signal { gap: 12px; font-size: 14px; padding-block: 14px; border-bottom: 1px solid var(--line); }
 .signal:last-of-type { margin-bottom: 16px; }
@@ -450,7 +450,7 @@ dialog p, #format-help { font-size: 15px; line-height: 1.55; color: var(--second
   .dropzone small { max-width: 128px; min-height: 2.6em; text-wrap: balance; }
   .dropzone:not(.has-file) .drop-copy { display: none; }
   .dropzone:not(.has-file) .mobile-action { display: block; font-weight: 650; font-size: 14px; color: var(--accent); }
-  #format-help { inset: auto 4% 10%; margin: auto; position-area: none; }
+  #format-help, #save-help { inset: auto 4% 10%; margin: auto; position-area: none; }
   .export-controls, .result { flex-direction: column; padding-block: 16px; }
   .format { width: 100%; gap: 10px; }
   .format label { margin-right: auto; }
