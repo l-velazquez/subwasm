@@ -610,6 +610,7 @@ async function readOutput(ffmpeg, output, type) {
 function explainExportError(error) {
   const message = error?.message || String(error || '');
   if (message.includes('QuotaExceededError')) return 'The browser ran out of storage while saving your video. Free some disk space, then export again.';
+  if (/Disk(Write|Read)Error/.test(message)) return 'The browser could not save your video to its storage. Check your free disk space, then export again.';
   if (/NotReadableError|NotFoundError/.test(message)) return 'One of your files can no longer be read. It may have been moved, renamed, or changed. Choose it again.';
   return message || 'The export stopped. Try again.';
 }
