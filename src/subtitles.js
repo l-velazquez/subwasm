@@ -69,6 +69,13 @@ export function shiftCues(cues, offset = 0) {
     .filter((cue) => cue.end > cue.start);
 }
 
+// Same answer as shiftCues(cues, offset).length > 0 without visiting every caption.
+export function endsAfterZero({ cues, lastEnd }, offset) {
+  // Beyond 2^41 seconds, rounding can merge a caption's start and end.
+  if (lastEnd > 2 ** 41) return shiftCues(cues, offset).length > 0;
+  return lastEnd + offset > 0;
+}
+
 export function formatTime(seconds, milliseconds = false) {
   const total = Math.max(0, Math.round(seconds * 1000));
   const hours = Math.floor(total / 3_600_000);
