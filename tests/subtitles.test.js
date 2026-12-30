@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeSubtitle, parseSRT, shiftCues, serializeSRT, formatTime } from '../src/subtitles.js';
+import { spawnSync } from 'node:child_process';
+import { decodeSubtitle, parseSRT, shiftCues, endsAfterZero, serializeSRT, formatTime } from '../src/subtitles.js';
 
 const source = '1\n00:00:01,500 --> 00:00:03,000\nHello, world.\nA second line.\n\n2\n00:00:04,000 --> 00:00:05,250\nGoodbye.';
 
@@ -73,3 +74,62 @@ test('keeps time labels and export timestamps correct across hour boundaries', (
   assert.equal(formatTime(-1, true), '00:00:00,000');
 });
 
+test('checks only the latest end, yet agrees with shifting every caption', () => {
+  const track = (cues) => ({ cues, lastEnd: Math.max(...cues.map((cue) => cue.end)) });
+  const agree = (cues, offset, expected = shiftCues(cues, offset).length > 0) => {
+    assert.equal(shiftCues(cues, offset).length > 0, expected);
+    assert.equal(endsAfterZero(track(cues), offset), expected, `${JSON.stringify(cues)} at ${offset}`);
+  };
+  // The caption that ends last is not always the one that starts last.
+  const nested = [{ start: 1, end: 9 }, { start: 2, end: 3 }];
+  agree(nested, -8.9, true);
+  agree(nested, -9, false);
+  // Every tenth of a second, with an end just before, on, and just after zero.
+  for (let tenths = 1; tenths <= 6000; tenths += 1) {
+    for (const ms of [-1, 0, 1]) {
+      const end = Math.floor((tenths * 100 + ms) / 1000) + ((tenths * 100 + ms) % 1000) / 1000;
+      agree([{ start: 0, end }], -tenths / 10, ms > 0);
+    }
+  }
+  // Absurd but accepted timestamps, where adding an offset rounds start and end together.
+  const huge = 2 ** 53;
+  agree([{ start: huge - 1, end: huge }], .5, false);
+  agree([{ start: 1, end: 2 }, { start: huge - 1, end: huge }], .5, true);
+});
+
+test('keeps unmatched brackets and still removes the tags around them', () => {
+  const caption = (text) => parseSRT(`1\n00:00:01,000 --> 00:00:02,000\n${text}`)[0].text;
+  assert.equal(caption('I <3 you'), 'I <3 you');
+  assert.equal(caption('<i>a</i> < b {c'), 'a < b {c');
+  assert.equal(caption('a > b } <c {\\an8}d'), 'a > b } <c d');
+  assert.equal(caption('{<}>x'), '{x');
+});
+
+test('accepts coordinates after the times but not a line separator inside them', () => {
+  const parse = (rest) => parseSRT(`1\n00:00:01,000 --> 00:00:02,000${rest}\nHi`);
+  assert.equal(parse(' X1:40 X2:600').length, 1);
+  assert.equal(parse(' \u2028 X1:40').length, 1);
+  assert.throws(() => parse(' X1:40\u2028X2:600'), /Caption 1/);
+});
+
+// At the 5 MB limit each of these takes minutes if parsing is quadratic and well under a
+// second if it is linear, so the generous limit still fails on a regression. A child
+// process is needed because a frozen parser cannot be interrupted from its own thread.
+test('parses damaged files at the size limit without freezing', () => {
+  const run = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import { MAX_SUBTITLE_SIZE, parseSRT } from ${JSON.stringify(new URL('../src/subtitles.js', import.meta.url).href)};
+    const timing = '1\\n00:00:01,000 --> 00:00:02,000';
+    const fill = (text) => text.repeat((MAX_SUBTITLE_SIZE - 100) / text.length);
+    for (const text of ['<', '{', '{<', 'a << b;\\n']) {
+      const caption = fill(text).trim();
+      if (parseSRT(timing + '\\n' + caption)[0].text !== caption) throw new Error('Changed ' + text);
+    }
+    for (const line of [timing + fill(' ') + 'x\\u2028y', '1\\n' + fill('-->') + ' x\\u2028y']) {
+      let message = '';
+      try { parseSRT(line + '\\nHi'); } catch (error) { message = error.message; }
+      if (!message.startsWith('Caption 1 ')) throw new Error('Accepted a damaged timing line');
+    }
+  `], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 0, run.stderr);
+});

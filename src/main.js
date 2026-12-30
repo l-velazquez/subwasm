@@ -2,19 +2,22 @@ import '@fontsource-variable/dm-sans/wght.css';
 import './style.css';
 import { bindPlayer } from './player.js';
 import sampleSrt from './sunset.en.srt?raw';
+import { SAMPLE } from './sample.js';
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
 import engineWorkerURL from './engine-worker.js?worker&url';
 import { DISK_OUTPUT } from './engine-protocol.js';
 import { keepForOffline } from './offline.js';
 import { DOWNLOAD_GRACE, openSession, removeAbandoned, removeFile } from './storage.js';
 import { bindTheme } from './theme.js';
-import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, formatTime, serializeSRT } from './subtitles.js';
+import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, endsAfterZero, formatTime, serializeSRT } from './subtitles.js';
 import { getTranscriptPage } from './transcript.js';
 import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, convertsAudio, describeTracks, probeStreams } from './media-export.js';
 import { createAudioPreview } from './audio-preview.js';
+import { spliceSubtitles } from './splice.js';
 
 const sampleURL = `${import.meta.env.BASE_URL}demo/sunset.mp4`;
 const sampleCues = parseSRT(sampleSrt);
+const SAMPLE_ERROR = 'The sample couldn’t load. Check your connection and try again, or add your own files.';
 const CORE_VERSION = '0.12.10';
 const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ac3', '.eac3', '.ec3', '.dts', '.opus', '.ogg', '.oga', '.mka', '.aif', '.aiff', '.wma'];
 const MEMORY_FALLBACK_LIMIT = 512 * 1024 * 1024;
@@ -38,7 +41,7 @@ const state = {
   settings: { format: 'mkv' },
   ffmpeg: null, engineCandidate: null, ffmpegLoading: null, ffmpegMode: null,
   storageReady: null, session: null,
-  validationToken: { video: 0, track: 0 }, validating: { video: false, track: false }, previewURL: null, outputURL: null, outputBlob: null, outputName: null, outputFile: null, downloadedAt: 0,
+  validationToken: { video: 0, track: 0 }, validating: { video: false, track: false }, previewURL: null, outputURL: null, outputBlob: null, outputName: null, outputFile: null, outputReadsSource: false, downloadedAt: 0,
   processing: false, controller: null, saving: false, demoLoading: false, demoToken: 0,
   duration: null, progress: 0, encoding: false, logLines: [], toastTimer: null,
   transcriptPage: 0, transcriptPageCount: 1,
@@ -89,7 +92,7 @@ async function prepareStorage() {
   try {
     state.session = await openSession(navigator.storage, navigator.locks);
     setSignal('signal-opfs', 'ready', 'saves to disk');
-    elements.runtimeSummary.textContent = 'Your video is read directly from your device. The finished file is written to this browser’s private storage until you download it.';
+    elements.runtimeSummary.textContent = 'Your video is read directly from your device. If FFmpeg is needed, the finished file is written to this browser’s private storage until you download it. Otherwise it is put together from the original as you save it.';
     void clearAbandoned();
   } catch {
     state.session = null;
@@ -143,6 +146,7 @@ function invalidateOutput() {
   state.outputURL = null;
   state.outputName = null;
   state.outputBlob = null;
+  state.outputReadsSource = false;
   elements.resultCard.hidden = true;
   elements.downloadLink.removeAttribute('href');
 }
@@ -155,8 +159,13 @@ function loadSourcePreview() {
   elements.videoDetails.textContent = '';
   if (state.previewURL) URL.revokeObjectURL(state.previewURL);
   state.previewURL = state.video ? URL.createObjectURL(state.video.file) : null;
-  video.poster = state.video ? '' : `${import.meta.env.BASE_URL}demo/sunset.jpg`;
+  video.poster = state.video ? '' : `${import.meta.env.BASE_URL}demo/sunset.webp`;
   video.src = state.previewURL || sampleURL;
+  // Most visitors bring their own video, so the sample waits until it is played.
+  // Set this after the source, or choosing a video would first load the sample.
+  video.preload = state.video ? 'metadata' : 'none';
+  // Before a video loads, this sets where it will start.
+  video.currentTime = state.video ? 0 : SAMPLE.start;
   state.activeCues = null;
   updateCaption();
 }
@@ -175,7 +184,7 @@ function syncControls() {
   const tracksReady = state.tracks.length > 0;
   const editingAudio = state.selected?.kind === 'audio';
   const validTiming = elements.captionOffset.validity.valid;
-  const tracksValid = state.tracks.every((track) => validOffset(track.offsetInput) && (track.kind === 'audio' || shiftCues(track.cues, track.offset).length > 0));
+  const tracksValid = state.tracks.every((track) => validOffset(track.offsetInput) && (track.kind === 'audio' || endsAfterZero(track, track.offset)));
   const ready = videoReady && tracksReady && validTiming && tracksValid && typeof Worker === 'function';
   const validating = state.validating.video || state.validating.track;
   const locked = state.processing || state.saving;
@@ -198,6 +207,7 @@ function syncControls() {
   elements.processButton.disabled = !ready || state.processing || state.demoLoading || state.saving || validating;
   elements.processButtonLabel.textContent = state.processing ? 'Exporting…' : validating ? 'Checking files…' : 'Export video';
   elements.processHint.textContent = state.processing ? 'Keep this tab open while your video exports.'
+    : state.demoLoading ? 'You can export when the sample video finishes loading.'
     : !videoReady || !tracksReady ? 'Add a video and at least one subtitle or audio file to export.'
     : !validTiming || !tracksValid ? 'Check the timing of each track. At least one caption per subtitle track must end after time zero.'
     : 'Export all added tracks with the original video and audio.';
@@ -277,10 +287,11 @@ function renderCaptionRows() {
 function positionCaption() {
   const video = elements.videoPreview;
   const stage = elements.previewStage;
-  if (!video.videoWidth || !video.videoHeight) return;
-  const ratio = Math.min(stage.clientWidth / video.videoWidth, stage.clientHeight / video.videoHeight);
-  const width = video.videoWidth * ratio;
-  const height = video.videoHeight * ratio;
+  const source = state.video ? { width: video.videoWidth, height: video.videoHeight } : SAMPLE;
+  if (!source.width || !source.height) return;
+  const ratio = Math.min(stage.clientWidth / source.width, stage.clientHeight / source.height);
+  const width = source.width * ratio;
+  const height = source.height * ratio;
   Object.assign(elements.captionLayer.style, {
     left: `${(stage.clientWidth - width) / 2}px`, top: `${(stage.clientHeight - height) / 2}px`,
     width: `${width}px`, height: `${height}px`,
@@ -291,7 +302,7 @@ function positionCaption() {
 function updateCaption() {
   const captionsOn = elements.cc.getAttribute('aria-pressed') === 'true';
   if (!state.video) {
-    const time = elements.videoPreview.readyState ? elements.videoPreview.currentTime : 3;
+    const time = elements.videoPreview.currentTime;
     const cue = sampleCues.find((cue) => cue.start <= time && cue.end > time);
     if (elements.captionText.textContent !== (cue?.text || '')) elements.captionText.textContent = cue?.text || '';
     elements.captionLayer.hidden = !cue || !captionsOn || !elements.previewError.hidden;
@@ -308,8 +319,9 @@ function updateCaption() {
   const active = [];
   for (let index = low - 1; index >= 0 && state.cueEndPrefix[index] > time; index -= 1) {
     const cue = state.shiftedCues[index];
-    if (time < cue.end) active.unshift({ cue, index });
+    if (time < cue.end) active.push({ cue, index });
   }
+  active.reverse();
   const key = active.map(({ index }) => index).join(',');
   if (key !== state.activeCues) {
     state.activeCues = key;
@@ -364,7 +376,8 @@ function audioUnplayable(track) {
 
 async function readSubtitle(file) {
   if (!file.size || file.size > MAX_SUBTITLE_SIZE) throw new Error('Choose a nonempty .srt file up to 5 MB.');
-  return { kind: 'subtitle', cues: parseSRT(decodeSubtitle(await file.arrayBuffer())) };
+  const cues = parseSRT(decodeSubtitle(await file.arrayBuffer()));
+  return { kind: 'subtitle', cues, lastEnd: cues.reduce((end, cue) => Math.max(end, cue.end), 0) };
 }
 
 async function readAudio(file) {
@@ -405,9 +418,14 @@ async function addTracks(files) {
   }
 }
 
+// Browsers refuse to read a file that changed on disk after it was chosen.
+async function isReadable(file) {
+  try { await file.slice(0, 1).arrayBuffer(); return true; }
+  catch { return false; }
+}
+
 async function assertReadable(file) {
-  try { await file.slice(0, 1).arrayBuffer(); }
-  catch { throw new Error(`Could not read ${file.name}. It may have been moved, renamed, or changed. Choose it again.`); }
+  if (!await isReadable(file)) throw new Error(`Could not read ${file.name}. It may have been moved, renamed, or changed. Choose it again.`);
 }
 
 async function selectFile(slot, file) {
@@ -502,7 +520,9 @@ async function createEngine(useThreads, signal) {
     signal.throwIfAborted();
     // Some embedded browsers can initialize the pthread core but fail when
     // the first command actually starts. Exercise it before choosing a core.
-    if (await ffmpeg.exec(['-version']) !== 0) throw new Error('The FFmpeg engine did not pass its startup check.');
+    // Not with -version: it leaves the engine sending every log line, whatever
+    // the level, until the worker ends. -L only prints the license.
+    if (await ffmpeg.exec(['-L']) !== 0) throw new Error('The FFmpeg engine did not pass its startup check.');
     signal.throwIfAborted();
     return ffmpeg;
   } catch (error) {
@@ -607,6 +627,7 @@ async function readOutput(ffmpeg, output, type) {
 function explainExportError(error) {
   const message = error?.message || String(error || '');
   if (message.includes('QuotaExceededError')) return 'The browser ran out of storage while saving your video. Free some disk space, then export again.';
+  if (/Disk(Write|Read)Error/.test(message)) return 'The browser could not save your video to its storage. Check your free disk space, then export again.';
   if (/NotReadableError|NotFoundError/.test(message)) return 'One of your files can no longer be read. It may have been moved, renamed, or changed. Choose it again.';
   return message || 'The export stopped. Try again.';
 }
@@ -640,8 +661,7 @@ function countStreams(streams) {
   return { subtitles: count('subtitle'), audio: count('audio') };
 }
 
-async function verifyTracks(ffmpeg, outputPath) {
-  const { streams } = await probeStreams(ffmpeg, outputPath, ['-show_entries', 'stream=index,codec_type']);
+function verifyTracks(streams) {
   const [actual, original, added] = [countStreams(streams), countStreams(state.sourceStreams), addedCounts()];
   const expected = { subtitles: original.subtitles + added.subtitles, audio: original.audio + added.audio };
   if (actual.subtitles !== expected.subtitles || actual.audio !== expected.audio) throw new Error('The finished file did not contain every expected track. Export stopped to avoid losing one.');
@@ -677,6 +697,35 @@ async function cleanupEngineFiles(ffmpeg, mount) {
   }
 }
 
+function showResult(blob, outputName, counts) {
+  state.outputBlob = blob;
+  state.outputURL = URL.createObjectURL(blob);
+  state.outputName = outputName;
+  elements.downloadLink.href = state.outputURL;
+  elements.downloadLink.download = outputName;
+  elements.downloadLink.textContent = 'Download ↓';
+  elements.completedDetail.textContent = `${formatBytes(blob.size)} with ${describeTracks(counts)}.`;
+  elements.resultCard.hidden = false;
+  setProgress(1);
+  setStatus(`${outputName} is ready. Download it, then choose audio and subtitles in your player.`, 'success');
+}
+
+// Subtitles alone can often be added without FFmpeg. Returns false when they
+// can’t, so the export continues the usual way.
+async function exportWithoutEngine(outputName, signal) {
+  if (audioTracks().length) return false;
+  const tracks = subtitleTracks().map(({ cues, offset, language, title }) => ({ cues: shiftCues(cues, offset), language, title }));
+  const result = await spliceSubtitles({ file: state.video.file, tracks, format: state.settings.format, signal, onProgress: (value) => setProgress(value * .95) });
+  signal.throwIfAborted();
+  if (!result) { setProgress(0, true); return false; }
+  state.sourceStreams = result.sourceStreams;
+  const counts = verifyTracks(result.streams);
+  renderExistingTracks();
+  showResult(result.blob, outputName, counts);
+  state.outputReadsSource = true;
+  return true;
+}
+
 async function processVideo() {
   if (elements.processButton.disabled || state.processing) return;
   const outputName = updateOutputName();
@@ -687,18 +736,23 @@ async function processVideo() {
   invalidateOutput();
   elements.processingOverlay.hidden = false;
   elements.cancelButton.focus();
-  elements.processingTitle.textContent = 'Starting your local engine';
-  elements.processingDetail.textContent = 'First export downloads the engine. Your files stay on your device.';
+  elements.processingTitle.textContent = 'Preparing your tracks';
+  elements.processingDetail.textContent = 'Checking what is in your video.';
   elements.logLabel.textContent = 'Preparing';
   elements.cancelButton.disabled = false;
   setProgress(0, true); syncControls();
-  setStatus('Loading the engine on your device…');
+  setStatus('Preparing your export. Keep this tab open.');
   let ffmpeg;
   let mount;
   let output;
   let succeeded = false;
   try {
     for (const { file } of [state.video, ...audioTracks()]) await assertReadable(file);
+    succeeded = await exportWithoutEngine(outputName, signal);
+    if (succeeded) return;
+    elements.processingTitle.textContent = 'Starting your local engine';
+    elements.processingDetail.textContent = 'The engine is downloaded once per visit. Your files stay on your device.';
+    setStatus('Loading the engine on your device…');
     ffmpeg = await ensureEngine(signal);
     signal.throwIfAborted();
     elements.processingTitle.textContent = 'Preparing your tracks';
@@ -727,23 +781,15 @@ async function processVideo() {
     elements.processingDetail.textContent = 'Checking that every track is in the finished video.';
     elements.logLabel.textContent = `Finalizing ${state.settings.format.toUpperCase()}`;
     setProgress(.97);
-    const counts = await verifyTracks(ffmpeg, output.path);
+    const { streams } = await probeStreams(ffmpeg, output.path, ['-show_entries', 'stream=index,codec_type']);
     signal.throwIfAborted();
+    const counts = verifyTracks(streams);
     const blob = await readOutput(ffmpeg, output, format === 'mkv' ? 'video/x-matroska' : 'video/mp4');
     signal.throwIfAborted();
     if (!blob.size) throw new Error('The export was empty. Try another source video.');
-    state.outputBlob = blob;
+    showResult(blob, outputName, counts);
     state.outputFile = output.name || null;
-    state.outputURL = URL.createObjectURL(state.outputBlob);
-    state.outputName = outputName;
-    elements.downloadLink.href = state.outputURL;
-    elements.downloadLink.download = outputName;
-    elements.downloadLink.textContent = 'Download ↓';
-    elements.completedDetail.textContent = `${formatBytes(blob.size)} with ${describeTracks(counts)}.`;
-    elements.resultCard.hidden = false;
-    setProgress(1);
     succeeded = true;
-    setStatus(`${outputName} is ready. Download it, then choose audio and subtitles in your player.`, 'success');
   } catch (error) {
     if (signal.aborted) setStatus('Export cancelled. Your files and track settings are ready to try again.');
     else {
@@ -778,9 +824,26 @@ function cancelExport() {
   setSignal('signal-worker', '', 'loads on export');
 }
 
+// Some results read the original video while they are saved, so it must still
+// be there. Says what happened and returns false when it is not.
+async function resultIsReadable() {
+  if (!state.outputReadsSource || await isReadable(state.video.file)) return true;
+  const message = `Could not save the video, because ${state.video.originalName} was moved, renamed, or changed after the export. Choose it again, then export.`;
+  invalidateOutput();
+  showToast(message); setStatus(message, 'error');
+  return false;
+}
+
+function requestDownload(url, name) {
+  const link = document.createElement('a');
+  link.href = url; link.download = name; link.click();
+  state.downloadedAt = Date.now();
+}
+
 async function saveOutput(event) {
   if (!state.outputURL || state.saving) { event.preventDefault(); return; }
-  if (typeof window.showSaveFilePicker !== 'function') { state.downloadedAt = Date.now(); return; }
+  const canPick = typeof window.showSaveFilePicker === 'function';
+  if (!canPick && !state.outputReadsSource) { state.downloadedAt = Date.now(); return; }
   event.preventDefault();
   state.saving = true;
   syncControls();
@@ -789,18 +852,24 @@ async function saveOutput(event) {
   const outputName = state.outputName;
   let writable;
   try {
+    if (!await resultIsReadable()) return;
+    if (!canPick) { requestDownload(url, outputName); return; }
     const destination = await window.showSaveFilePicker({ suggestedName: outputName, types: [{ description: 'Video', accept: { [blob.type]: [`.${state.settings.format}`] } }] });
+    if (!await resultIsReadable()) return;
     writable = await destination.createWritable();
     await writable.write(blob);
     await writable.close();
-    setStatus(`Saved ${outputName} to your chosen location.`, 'success');
+    if (state.outputReadsSource && !await isReadable(state.video.file)) {
+      // They saved over the original, so this result has nothing left to read.
+      invalidateOutput();
+      setStatus(`Saved ${outputName} over the original video. Choose the video again to make another export.`, 'success');
+    } else setStatus(`Saved ${outputName} to your chosen location.`, 'success');
   } catch (error) {
+    // Aborting leaves the destination as it was.
     if (writable) { try { await writable.abort(); } catch { /* Stream is already closed. */ } }
-    if (error.name !== 'AbortError') {
+    if (error.name !== 'AbortError' && await resultIsReadable()) {
       // Keep the finished artifact available if a direct save is denied.
-      const link = document.createElement('a');
-      link.href = url; link.download = outputName; link.click();
-      state.downloadedAt = Date.now();
+      requestDownload(url, outputName);
       setStatus('Direct save was unavailable. A browser download was requested; your export remains available.', 'success');
     }
   } finally { state.saving = false; syncControls(); }
@@ -835,26 +904,49 @@ async function loadDemo() {
   const token = ++state.demoToken;
   state.demoLoading = true;
   elements.demoLabel.textContent = 'Loading sample…';
+  elements.toast.hidden = true;
   syncControls();
   try {
-    const response = await fetch(sampleURL);
-    if (!response.ok) throw new Error('The sample couldn’t load. Try adding your own files.');
-    const blob = await response.blob();
-    if (state.demoToken !== token) return;
-    const start = elements.videoPreview.currentTime || 3;
-    await selectFile('video', new File([blob], 'sunset.mp4', { type: 'video/mp4' }));
-    if (state.demoToken !== token) return;
+    // The captions come with the page, so they can be explored while the video downloads.
     await selectFile('track', new File([sampleSrt], 'English.srt', { type: 'application/x-subrip' }));
+    if (state.demoToken !== token) return;
+    setStatus('The captions are ready. The sample video is still loading.');
+    if (keyboard) elements.trackSelect.focus({ preventScroll: true });
+    document.getElementById('workbench').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    const blob = await downloadSample();
+    if (state.demoToken !== token) return;
+    const start = elements.videoPreview.currentTime;
+    await selectFile('video', new File([blob], 'sunset.mp4', { type: 'video/mp4' }));
     if (state.demoToken !== token) return;
     elements.videoPreview.currentTime = start;
     setStatus('Sample loaded. Select a caption to preview it, or export the eight-second video.');
-    if (keyboard) elements.trackSelect.focus({ preventScroll: true });
-    document.getElementById('workbench').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   } catch (error) {
-    if (state.demoToken === token) showToast(error.message);
+    if (state.demoToken !== token) return;
+    // Without its video the sample is no use. Remove it so it can be tried again.
+    state.tracks = [];
+    renderTrackOptions(); selectTrack(null);
+    showToast(error.message); setStatus(error.message, 'error');
   } finally {
-    if (state.demoToken === token) { state.demoLoading = false; elements.demoLabel.textContent = 'Try a sample'; syncControls(); }
+    if (state.demoToken === token) {
+      state.demoLoading = false;
+      elements.demoLabel.textContent = 'Try a sample';
+      syncControls();
+      // Keyboard focus may have been in the editor that just closed.
+      if (keyboard && !state.video && !document.activeElement?.offsetParent) elements.demoButton.focus({ preventScroll: true });
+    }
   }
+}
+
+async function downloadSample() {
+  try {
+    const response = await fetch(sampleURL);
+    if (response.ok) {
+      const blob = await response.blob();
+      // Some servers end a broken download as if it were complete.
+      if (blob.size === SAMPLE.size) return blob;
+    }
+  } catch { /* The connection failed before or during the download. */ }
+  throw new Error(SAMPLE_ERROR);
 }
 
 function updateSettings() {
@@ -862,6 +954,7 @@ function updateSettings() {
   markExportChanged();
   state.settings.format = elements.exportFormat.value;
   const track = state.selected;
+  const previewOffset = state.subtitle?.offset;
   if (track) {
     track.language = elements.trackLanguage.value;
     track.title = elements.trackTitle.value.trim() || basenameOf(track.originalName);
@@ -875,11 +968,14 @@ function updateSettings() {
     }
     renderTrackOptions();
   }
-  renderTranscript();
+  // Only a new offset changes the captions; other settings leave the list as it is.
+  if (state.subtitle?.offset !== previewOffset) renderTranscript();
+  else syncControls();
 }
 
 function bindEvents() {
-  player = bindPlayer(elements, showToast);
+  player = bindPlayer(elements, () => state.video ? elements.videoPreview.duration : SAMPLE.duration,
+    () => showToast(state.video ? 'This browser can’t play the preview.' : SAMPLE_ERROR));
   audioPreview = createAudioPreview(elements.videoPreview, elements.audioPreview, audioUnplayable);
   bindTheme();
   document.getElementById('how-button').addEventListener('click', () => document.getElementById('help-dialog').showModal());
@@ -932,14 +1028,14 @@ function bindEvents() {
   elements.videoPreview.addEventListener('loadedmetadata', () => {
     elements.previewError.hidden = true;
     const video = elements.videoPreview;
-    if (!state.video) video.currentTime = 3;
     elements.videoDetails.textContent = `${video.videoWidth} × ${video.videoHeight} · ${formatTime(video.duration)}`;
     updateCaption();
     positionCaption();
   });
   elements.videoPreview.addEventListener('error', () => {
-    // A sample that cannot load, such as offline, keeps showing its poster.
-    elements.previewError.hidden = !state.video;
+    // A failed sample goes back to its poster, ready to be played again.
+    if (!state.video) { loadSourcePreview(); showToast(SAMPLE_ERROR); return; }
+    elements.previewError.hidden = false;
     elements.player.hidden = true;
     updateCaption();
   });

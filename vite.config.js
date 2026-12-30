@@ -31,7 +31,7 @@ export function serviceWorker({ retire = RETIRE_WORKER } = {}) {
       const names = (await readdir(dir, { recursive: true })).map((name) => name.replaceAll('\\', '/')).sort();
       const files = {};
       for (const name of names) {
-        if (name === 'sw.js' || !(name === 'demo/sunset.jpg' || /\.(html|js|css|svg|woff2)$/.test(name))) continue;
+        if (name === 'sw.js' || !(name === 'demo/sunset.webp' || /\.(html|js|css|svg|woff2)$/.test(name))) continue;
         // The start page is requested as the folder itself.
         files[name === 'index.html' ? '' : name] = `sha256-${hash(await readFile(join(dir, name)), 'base64')}`;
       }

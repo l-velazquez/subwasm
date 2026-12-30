@@ -1,6 +1,6 @@
 import { formatTime } from './subtitles.js';
 
-export function bindPlayer({ videoPreview: video, audioPreview: audio, previewStage: stage, player, cc }, onError) {
+export function bindPlayer({ videoPreview: video, audioPreview: audio, previewStage: stage, player, cc }, previewDuration, onError) {
   const play = document.getElementById('play');
   const mute = document.getElementById('mute');
   const volume = document.getElementById('volume');
@@ -16,13 +16,14 @@ export function bindPlayer({ videoPreview: video, audioPreview: audio, previewSt
   function togglePlayback() {
     if (video.paused) {
       video.play().catch((error) => {
-        if (error.name !== 'AbortError') onError('This browser can’t play the preview.');
+        if (error.name !== 'AbortError') onError();
       });
     } else video.pause();
   }
 
   function updateTime() {
-    const length = Number.isFinite(video.duration) ? video.duration : 0;
+    const known = previewDuration();
+    const length = Number.isFinite(known) ? known : 0;
     seek.disabled = !length;
     seek.max = length;
     seek.value = video.currentTime;
@@ -32,19 +33,29 @@ export function bindPlayer({ videoPreview: video, audioPreview: audio, previewSt
     seek.setAttribute('aria-valuetext', time.textContent + ' of ' + duration.textContent);
   }
 
+  function seekTo(position) {
+    video.currentTime = Math.max(0, Math.min(position, previewDuration() || Infinity));
+    if (video.readyState) return;
+    // Nothing is loaded yet. Start loading, and announce the new position
+    // because the browser reports none until the video arrives.
+    video.preload = 'auto';
+    video.dispatchEvent(new Event('timeupdate'));
+  }
+
   function updatePlayButton() {
     play.setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
     play.classList.toggle('playing', !video.paused);
+    const wanted = !video.paused || video.preload === 'auto';
+    const loading = wanted && !video.error && !video.ended && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+    play.classList.toggle('loading', loading);
+    play.setAttribute('aria-busy', String(loading));
   }
 
   play.addEventListener('click', togglePlayback);
   video.addEventListener('click', togglePlayback);
-  video.addEventListener('play', updatePlayButton);
-  video.addEventListener('pause', updatePlayButton);
-  video.addEventListener('emptied', updatePlayButton);
-  video.addEventListener('timeupdate', updateTime);
-  video.addEventListener('durationchange', updateTime);
-  seek.addEventListener('input', () => { video.currentTime = Number(seek.value); updateTime(); });
+  for (const name of ['play', 'pause', 'emptied', 'loadstart', 'waiting', 'playing', 'canplay', 'seeked', 'ended', 'error']) video.addEventListener(name, updatePlayButton);
+  for (const name of ['loadstart', 'timeupdate', 'durationchange']) video.addEventListener(name, updateTime);
+  seek.addEventListener('input', () => { seekTo(Number(seek.value)); updateTime(); updatePlayButton(); });
   // The video goes silent while an added audio track plays in its place.
   function updateVolume() {
     const silent = muted || !level;
@@ -74,7 +85,8 @@ export function bindPlayer({ videoPreview: video, audioPreview: audio, previewSt
     }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault();
-      video.currentTime = Math.max(0, video.currentTime + (event.key === 'ArrowLeft' ? -5 : 5));
+      seekTo(video.currentTime + (event.key === 'ArrowLeft' ? -5 : 5));
+      updatePlayButton();
     }
     if (!event.ctrlKey && !event.metaKey && event.key === 'c' && !cc.disabled) cc.click();
   });

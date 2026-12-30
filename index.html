@@ -114,7 +114,7 @@
               <span id="video-details" hidden></span>
             </div>
             <div class="preview-stage" id="preview-stage">
-              <video id="video-preview" tabindex="-1" playsinline preload="metadata" poster="/demo/sunset.jpg" aria-label="Video preview"></video>
+              <video id="video-preview" tabindex="-1" playsinline preload="none" poster="/demo/sunset.webp" aria-label="Video preview"></video>
               <audio id="audio-preview" preload="auto"></audio>
               <div class="caption-layer" id="caption-layer" hidden><span id="caption-text"></span></div>
               <div class="player" id="player">
@@ -249,13 +249,13 @@
 
         <h2>Questions</h2>
         <h3>Are my files uploaded?</h3>
-        <p>No. FFmpeg runs inside your browser and reads the files from your device. See the <a href="privacy.html" target="_blank" rel="noopener">privacy policy</a> for what other services can see.</p>
+        <p>No. Everything runs inside your browser, which reads the files from your device. See the <a href="privacy.html" target="_blank" rel="noopener">privacy policy</a> for what other services can see.</p>
         <h3>Can I add more than one language?</h3>
         <p>Yes. Add as many subtitle and audio files as you need. Tracks already in the video are kept.</p>
         <h3>Which subtitle formats can I add?</h3>
         <p>SRT files, up to 5 MB each. ASS and image-based subtitles already inside an MKV are kept when you export to MKV.</p>
         <h3>Is there a size limit for the video?</h3>
-        <p>There is no fixed limit in browsers that can save the export to disk. You need free space for the finished video and for the copy you download. Other browsers hold the export in memory, and the limit there is 512 MB.</p>
+        <p>There is no fixed limit in browsers that can save the export to disk. You need free space for the copy you download. If you add audio or change the format, you also need space for the finished video while it is in your browser. Browsers that can’t save to disk accept videos up to 512 MB.</p>
         <h3>Which browser should I use?</h3>
         <p>A current version of Chrome, Edge, or another Chromium-based browser on a computer.</p>
       </section>
@@ -268,7 +268,7 @@
       <ol>
         <li><h3>Add your files</h3><p>Choose a video, then add SRT subtitles, audio files, or both. Each file becomes a separate track. You can also try the sample to explore the editor.</p></li>
         <li><h3>Check each track</h3><p>Choose a language and label. Adjust the sync offset to move that track earlier or later. Select a caption to jump to it, or listen to added audio with the video. The CC button only changes the preview.</p></li>
-        <li><h3>Export your video</h3><p>MKV keeps the widest range of existing tracks. MP4 supports text subtitles, and converts audio such as WAV and FLAC to AAC. The first export downloads the processing engine. Your files stay on your device.</p></li>
+        <li><h3>Export your video</h3><p>MKV keeps the widest range of existing tracks. MP4 supports text subtitles, and converts audio such as WAV and FLAC to AAC. Adding audio or changing the format downloads the processing engine the first time. Your files stay on your device. Keep the original video where it is until you have saved the result.</p></li>
       </ol>
       <p>Download the video and use your player’s subtitle and audio menus to switch tracks.</p>
     </dialog>
@@ -279,7 +279,7 @@
       <div class="signal" id="signal-opfs">Local storage<strong>checking</strong></div>
       <div class="signal" id="signal-worker">FFmpeg engine<strong>not loaded</strong></div>
       <div class="signal" id="signal-jspi">JSPI capability<strong>checking</strong></div>
-      <p>The finished video needs about as much free disk space as the original. It is removed when you start over or close this tab. <a href="privacy.html" target="_blank" rel="noopener">Read the privacy policy</a>.</p>
+      <p>When only subtitles are added and the format stays the same, the result is usually read from your original video as you save it. Other exports need about as much free disk space as the original, and are removed when you start over or close this tab. <a href="privacy.html" target="_blank" rel="noopener">Read the privacy policy</a>.</p>
     </dialog>
     <div class="toast" id="toast" role="alert" hidden><span id="toast-message"></span><button id="toast-close" type="button" aria-label="Dismiss notification">×</button></div>
     <script type="module" src="/src/main.js"></script>
