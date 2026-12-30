@@ -1,11 +1,13 @@
 // Speaks the @ffmpeg/ffmpeg 0.12 worker protocol, so the package's FFmpeg class
-// can drive it. It differs from the packaged worker in two ways: an output file
-// can be mounted on disk, and a reply that cannot be sent is reported as an
-// error instead of leaving the page waiting forever.
+// can drive it. It differs from the packaged worker in three ways: source files
+// are read ahead, an output file can be mounted on disk, and a reply that cannot
+// be sent is reported as an error instead of leaving the page waiting forever.
 import { attachDiskOutput } from './disk-output.js';
 import { DISK_OUTPUT } from './engine-protocol.js';
+import { readAhead } from './source-reader.js';
 
 let core;
+let sources;
 const outputs = new Map();
 
 function run(command, { args, timeout = -1 }) {
@@ -13,7 +15,7 @@ function run(command, { args, timeout = -1 }) {
   core[command](...args);
   const code = core.ret;
   core.reset();
-  for (const output of outputs.values()) if (output.error) throw output.error;
+  for (const output of outputs.values()) output.flush();
   return code;
 }
 
@@ -22,6 +24,8 @@ const handlers = {
     const { default: createCore } = await import(/* @vite-ignore */ coreURL);
     // The core reads its asset URLs from this fragment.
     core = await createCore({ mainScriptUrlOrBlob: `${coreURL}#${btoa(JSON.stringify({ wasmURL, workerURL }))}` });
+    const { WORKERFS } = core.FS.filesystems;
+    if (WORKERFS) sources = readAhead(WORKERFS);
     core.setLogger((data) => self.postMessage({ type: 'LOG', data }));
     core.setProgress((data) => self.postMessage({ type: 'PROGRESS', data }));
     return true;
@@ -46,7 +50,7 @@ const handlers = {
   },
   UNMOUNT({ mountPoint }) {
     const output = outputs.get(mountPoint);
-    if (!output) { core.FS.unmount(mountPoint); return true; }
+    if (!output) { core.FS.unmount(mountPoint); sources?.clear(); return true; }
     outputs.delete(mountPoint);
     core.FS.unlink(mountPoint);
     output.close();
