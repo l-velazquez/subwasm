@@ -45,7 +45,7 @@ npm run build
 npm audit
 ```
 
-The dependency-free Node tests cover SubRip validation, encoding, formatting normalization, independent timing, timestamps, caption search, track mapping, language metadata, container compatibility, audio placement, disk output, and storage cleanup. When native `ffmpeg` and `ffprobe` are installed, integration tests create MKV and MP4 sources with existing subtitles and verify exports to both containers, including unchanged video/audio packet hashes, all subtitle languages, default/forced flags, captions and timing, chapters, and MKV font attachments. They also compare exports made without FFmpeg against FFmpeg’s, packet by packet, and check that unusual files are refused. Media integration tests are explicitly skipped when those binaries are unavailable. GitHub Actions runs these tests before deploying.
+The dependency-free Node tests cover SubRip validation, encoding, formatting normalization, independent timing, timestamps, caption search, track mapping, language metadata, container compatibility, audio placement, source reading, disk output, and storage cleanup. When native `ffmpeg` and `ffprobe` are installed, integration tests create MKV and MP4 sources with existing subtitles and verify exports to both containers, including unchanged video/audio packet hashes, all subtitle languages, default/forced flags, captions and timing, chapters, and MKV font attachments. They also compare exports made without FFmpeg against FFmpeg’s, packet by packet, and check that unusual files are refused. Media integration tests are explicitly skipped when those binaries are unavailable. GitHub Actions runs these tests before deploying.
 
 ## How processing works
 
@@ -60,7 +60,7 @@ There are two ways to export. Both give the same tracks, languages, caption text
 
 **With FFmpeg.** Every other export works like this:
 
-- FFmpeg reads the chosen file in place through `WORKERFS`. The source is never copied to browser storage or loaded whole into memory.
+- FFmpeg reads the chosen file in place through `WORKERFS`. The source is never copied to browser storage or loaded whole into memory. Files read in order are read ahead in blocks of up to 1 MiB (`src/source-reader.js`). All open files share at most 32 MiB of these blocks.
 - The finished video is written to the Origin Private File System (OPFS) as FFmpeg produces it. Each tab has its own directory, held by a [Web Lock](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API). Changing tracks, starting over, or closing the tab removes the file. The next visit removes directories left by a crash once they are 10 minutes old; the delay protects a download that is still being copied.
 - If OPFS cannot be written, exports are held in memory and sources are limited to 512 MiB.
 - Each added `.srt` must be nonempty and at most 5 MiB. UTF-8 and BOM-marked UTF-16 are supported. Newly added captions are normalized to plain text and held in browser memory. Each track has its own language, label, and sync offset. Invalid timing or an adjustment that removes every caption blocks export, including when that track is not currently selected.
@@ -73,7 +73,7 @@ There are two ways to export. Both give the same tracks, languages, caption text
 
 ## Large files
 
-`src/engine-worker.js` replaces the packaged FFmpeg worker. It backs the output file with a synchronous OPFS handle (`src/disk-output.js`), so the finished video goes to disk without a custom FFmpeg build. Holding the output in memory used to stop exports above about 2 GB, because browsers cannot pass a buffer that large from a worker to the page.
+`src/engine-worker.js` replaces the packaged FFmpeg worker. It backs the output file with a synchronous OPFS handle (`src/disk-output.js`), so the finished video goes to disk without a custom FFmpeg build. Writes are collected into blocks of up to 1 MiB. A write that fails later still stops the export, so an incomplete file is never offered for download. Holding the output in memory used to stop exports above about 2 GB, because browsers cannot pass a buffer that large from a worker to the page.
 
 An export through FFmpeg needs free browser storage of about the size of the source, plus room for the downloaded copy. An export without FFmpeg only needs room for the downloaded copy. Browsers set their own storage limits.
 
