@@ -5,6 +5,7 @@ import sampleSrt from './sunset.en.srt?raw';
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
 import engineWorkerURL from './engine-worker.js?worker&url';
 import { DISK_OUTPUT } from './engine-protocol.js';
+import { keepForOffline } from './offline.js';
 import { DOWNLOAD_GRACE, openSession, removeAbandoned, removeFile } from './storage.js';
 import { bindTheme } from './theme.js';
 import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, formatTime, serializeSRT } from './subtitles.js';
@@ -937,7 +938,8 @@ function bindEvents() {
     positionCaption();
   });
   elements.videoPreview.addEventListener('error', () => {
-    elements.previewError.hidden = false;
+    // A sample that cannot load, such as offline, keeps showing its poster.
+    elements.previewError.hidden = !state.video;
     elements.player.hidden = true;
     updateCaption();
   });
@@ -972,3 +974,4 @@ bindEvents();
 loadSourcePreview();
 updateDropzone('video'); updateDropzone('track');
 renderTranscript();
+keepForOffline();
