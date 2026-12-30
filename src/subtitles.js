@@ -63,11 +63,15 @@ export function formatTime(seconds, milliseconds = false) {
   return milliseconds ? `${base},${pad(total % 1000, 3)}` : base;
 }
 
+// Escape text that libass might otherwise treat as formatting on re-read.
+const escapeText = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\{/g, '&#123;').replace(/\}/g, '&#125;');
+
 export function serializeSRT(cues, offset = 0) {
-  return shiftCues(cues, offset).map((cue, index) => {
-    // Escape text that libass might otherwise treat as formatting on re-read.
-    const text = cue.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\{/g, '&#123;').replace(/\}/g, '&#125;');
-    return `${index + 1}\n${formatTime(cue.start, true)} --> ${formatTime(cue.end, true)}\n${text}\n`;
-  }).join('\n');
+  return shiftCues(cues, offset).map((cue, index) => `${index + 1}\n${formatTime(cue.start, true)} --> ${formatTime(cue.end, true)}\n${escapeText(cue.text)}\n`).join('\n');
 }
 
+// What FFmpeg stores for a caption that went through serializeSRT. It drops
+// empty lines and the spaces around line breaks, and reads \N and \n as breaks.
+export function captionText(text) {
+  return escapeText(text).replace(/ *\n */g, '\n').replace(/\n+/g, '\n').replace(/\\n/gi, '\n').replace(/\n+$/, '');
+}

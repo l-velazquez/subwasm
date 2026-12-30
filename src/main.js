@@ -11,6 +11,7 @@ import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, formatTime, ser
 import { getTranscriptPage } from './transcript.js';
 import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, convertsAudio, describeTracks, probeStreams } from './media-export.js';
 import { createAudioPreview } from './audio-preview.js';
+import { spliceSubtitles } from './splice.js';
 
 const sampleURL = `${import.meta.env.BASE_URL}demo/sunset.mp4`;
 const sampleCues = parseSRT(sampleSrt);
@@ -37,7 +38,7 @@ const state = {
   settings: { format: 'mkv' },
   ffmpeg: null, engineCandidate: null, ffmpegLoading: null, ffmpegMode: null,
   storageReady: null, session: null,
-  validationToken: { video: 0, track: 0 }, validating: { video: false, track: false }, previewURL: null, outputURL: null, outputBlob: null, outputName: null, outputFile: null, downloadedAt: 0,
+  validationToken: { video: 0, track: 0 }, validating: { video: false, track: false }, previewURL: null, outputURL: null, outputBlob: null, outputName: null, outputFile: null, outputReadsSource: false, downloadedAt: 0,
   processing: false, controller: null, saving: false, demoLoading: false, demoToken: 0,
   duration: null, progress: 0, encoding: false, logLines: [], toastTimer: null,
   transcriptPage: 0, transcriptPageCount: 1,
@@ -88,7 +89,7 @@ async function prepareStorage() {
   try {
     state.session = await openSession(navigator.storage, navigator.locks);
     setSignal('signal-opfs', 'ready', 'saves to disk');
-    elements.runtimeSummary.textContent = 'Your video is read directly from your device. The finished file is written to this browser’s private storage until you download it.';
+    elements.runtimeSummary.textContent = 'Your video is read directly from your device. If FFmpeg is needed, the finished file is written to this browser’s private storage until you download it. Otherwise it is put together from the original as you save it.';
     void clearAbandoned();
   } catch {
     state.session = null;
@@ -142,6 +143,7 @@ function invalidateOutput() {
   state.outputURL = null;
   state.outputName = null;
   state.outputBlob = null;
+  state.outputReadsSource = false;
   elements.resultCard.hidden = true;
   elements.downloadLink.removeAttribute('href');
 }
@@ -404,9 +406,14 @@ async function addTracks(files) {
   }
 }
 
+// Browsers refuse to read a file that changed on disk after it was chosen.
+async function isReadable(file) {
+  try { await file.slice(0, 1).arrayBuffer(); return true; }
+  catch { return false; }
+}
+
 async function assertReadable(file) {
-  try { await file.slice(0, 1).arrayBuffer(); }
-  catch { throw new Error(`Could not read ${file.name}. It may have been moved, renamed, or changed. Choose it again.`); }
+  if (!await isReadable(file)) throw new Error(`Could not read ${file.name}. It may have been moved, renamed, or changed. Choose it again.`);
 }
 
 async function selectFile(slot, file) {
@@ -639,8 +646,7 @@ function countStreams(streams) {
   return { subtitles: count('subtitle'), audio: count('audio') };
 }
 
-async function verifyTracks(ffmpeg, outputPath) {
-  const { streams } = await probeStreams(ffmpeg, outputPath, ['-show_entries', 'stream=index,codec_type']);
+function verifyTracks(streams) {
   const [actual, original, added] = [countStreams(streams), countStreams(state.sourceStreams), addedCounts()];
   const expected = { subtitles: original.subtitles + added.subtitles, audio: original.audio + added.audio };
   if (actual.subtitles !== expected.subtitles || actual.audio !== expected.audio) throw new Error('The finished file did not contain every expected track. Export stopped to avoid losing one.');
@@ -676,6 +682,35 @@ async function cleanupEngineFiles(ffmpeg, mount) {
   }
 }
 
+function showResult(blob, outputName, counts) {
+  state.outputBlob = blob;
+  state.outputURL = URL.createObjectURL(blob);
+  state.outputName = outputName;
+  elements.downloadLink.href = state.outputURL;
+  elements.downloadLink.download = outputName;
+  elements.downloadLink.textContent = 'Download ↓';
+  elements.completedDetail.textContent = `${formatBytes(blob.size)} with ${describeTracks(counts)}.`;
+  elements.resultCard.hidden = false;
+  setProgress(1);
+  setStatus(`${outputName} is ready. Download it, then choose audio and subtitles in your player.`, 'success');
+}
+
+// Subtitles alone can often be added without FFmpeg. Returns false when they
+// can’t, so the export continues the usual way.
+async function exportWithoutEngine(outputName, signal) {
+  if (audioTracks().length) return false;
+  const tracks = subtitleTracks().map(({ cues, offset, language, title }) => ({ cues: shiftCues(cues, offset), language, title }));
+  const result = await spliceSubtitles({ file: state.video.file, tracks, format: state.settings.format, signal, onProgress: (value) => setProgress(value * .95) });
+  signal.throwIfAborted();
+  if (!result) { setProgress(0, true); return false; }
+  state.sourceStreams = result.sourceStreams;
+  const counts = verifyTracks(result.streams);
+  renderExistingTracks();
+  showResult(result.blob, outputName, counts);
+  state.outputReadsSource = true;
+  return true;
+}
+
 async function processVideo() {
   if (elements.processButton.disabled || state.processing) return;
   const outputName = updateOutputName();
@@ -686,18 +721,23 @@ async function processVideo() {
   invalidateOutput();
   elements.processingOverlay.hidden = false;
   elements.cancelButton.focus();
-  elements.processingTitle.textContent = 'Starting your local engine';
-  elements.processingDetail.textContent = 'First export downloads the engine. Your files stay on your device.';
+  elements.processingTitle.textContent = 'Preparing your tracks';
+  elements.processingDetail.textContent = 'Checking what is in your video.';
   elements.logLabel.textContent = 'Preparing';
   elements.cancelButton.disabled = false;
   setProgress(0, true); syncControls();
-  setStatus('Loading the engine on your device…');
+  setStatus('Preparing your export. Keep this tab open.');
   let ffmpeg;
   let mount;
   let output;
   let succeeded = false;
   try {
     for (const { file } of [state.video, ...audioTracks()]) await assertReadable(file);
+    succeeded = await exportWithoutEngine(outputName, signal);
+    if (succeeded) return;
+    elements.processingTitle.textContent = 'Starting your local engine';
+    elements.processingDetail.textContent = 'The engine is downloaded once per visit. Your files stay on your device.';
+    setStatus('Loading the engine on your device…');
     ffmpeg = await ensureEngine(signal);
     signal.throwIfAborted();
     elements.processingTitle.textContent = 'Preparing your tracks';
@@ -726,23 +766,15 @@ async function processVideo() {
     elements.processingDetail.textContent = 'Checking that every track is in the finished video.';
     elements.logLabel.textContent = `Finalizing ${state.settings.format.toUpperCase()}`;
     setProgress(.97);
-    const counts = await verifyTracks(ffmpeg, output.path);
+    const { streams } = await probeStreams(ffmpeg, output.path, ['-show_entries', 'stream=index,codec_type']);
     signal.throwIfAborted();
+    const counts = verifyTracks(streams);
     const blob = await readOutput(ffmpeg, output, format === 'mkv' ? 'video/x-matroska' : 'video/mp4');
     signal.throwIfAborted();
     if (!blob.size) throw new Error('The export was empty. Try another source video.');
-    state.outputBlob = blob;
+    showResult(blob, outputName, counts);
     state.outputFile = output.name || null;
-    state.outputURL = URL.createObjectURL(state.outputBlob);
-    state.outputName = outputName;
-    elements.downloadLink.href = state.outputURL;
-    elements.downloadLink.download = outputName;
-    elements.downloadLink.textContent = 'Download ↓';
-    elements.completedDetail.textContent = `${formatBytes(blob.size)} with ${describeTracks(counts)}.`;
-    elements.resultCard.hidden = false;
-    setProgress(1);
     succeeded = true;
-    setStatus(`${outputName} is ready. Download it, then choose audio and subtitles in your player.`, 'success');
   } catch (error) {
     if (signal.aborted) setStatus('Export cancelled. Your files and track settings are ready to try again.');
     else {
@@ -777,9 +809,26 @@ function cancelExport() {
   setSignal('signal-worker', '', 'loads on export');
 }
 
+// Some results read the original video while they are saved, so it must still
+// be there. Says what happened and returns false when it is not.
+async function resultIsReadable() {
+  if (!state.outputReadsSource || await isReadable(state.video.file)) return true;
+  const message = `Could not save the video, because ${state.video.originalName} was moved, renamed, or changed after the export. Choose it again, then export.`;
+  invalidateOutput();
+  showToast(message); setStatus(message, 'error');
+  return false;
+}
+
+function requestDownload(url, name) {
+  const link = document.createElement('a');
+  link.href = url; link.download = name; link.click();
+  state.downloadedAt = Date.now();
+}
+
 async function saveOutput(event) {
   if (!state.outputURL || state.saving) { event.preventDefault(); return; }
-  if (typeof window.showSaveFilePicker !== 'function') { state.downloadedAt = Date.now(); return; }
+  const canPick = typeof window.showSaveFilePicker === 'function';
+  if (!canPick && !state.outputReadsSource) { state.downloadedAt = Date.now(); return; }
   event.preventDefault();
   state.saving = true;
   syncControls();
@@ -788,18 +837,24 @@ async function saveOutput(event) {
   const outputName = state.outputName;
   let writable;
   try {
+    if (!await resultIsReadable()) return;
+    if (!canPick) { requestDownload(url, outputName); return; }
     const destination = await window.showSaveFilePicker({ suggestedName: outputName, types: [{ description: 'Video', accept: { [blob.type]: [`.${state.settings.format}`] } }] });
+    if (!await resultIsReadable()) return;
     writable = await destination.createWritable();
     await writable.write(blob);
     await writable.close();
-    setStatus(`Saved ${outputName} to your chosen location.`, 'success');
+    if (state.outputReadsSource && !await isReadable(state.video.file)) {
+      // They saved over the original, so this result has nothing left to read.
+      invalidateOutput();
+      setStatus(`Saved ${outputName} over the original video. Choose the video again to make another export.`, 'success');
+    } else setStatus(`Saved ${outputName} to your chosen location.`, 'success');
   } catch (error) {
+    // Aborting leaves the destination as it was.
     if (writable) { try { await writable.abort(); } catch { /* Stream is already closed. */ } }
-    if (error.name !== 'AbortError') {
+    if (error.name !== 'AbortError' && await resultIsReadable()) {
       // Keep the finished artifact available if a direct save is denied.
-      const link = document.createElement('a');
-      link.href = url; link.download = outputName; link.click();
-      state.downloadedAt = Date.now();
+      requestDownload(url, outputName);
       setStatus('Direct save was unavailable. A browser download was requested; your export remains available.', 'success');
     }
   } finally { state.saving = false; syncControls(); }
