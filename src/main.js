@@ -7,7 +7,7 @@ import engineWorkerURL from './engine-worker.js?worker&url';
 import { DISK_OUTPUT } from './engine-protocol.js';
 import { DOWNLOAD_GRACE, openSession, removeAbandoned, removeFile } from './storage.js';
 import { bindTheme } from './theme.js';
-import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, formatTime, serializeSRT } from './subtitles.js';
+import { MAX_SUBTITLE_SIZE, decodeSubtitle, parseSRT, shiftCues, endsAfterZero, formatTime, serializeSRT } from './subtitles.js';
 import { getTranscriptPage } from './transcript.js';
 import { LANGUAGES, guessLanguage, validOffset, buildMuxArgs, convertsAudio, describeTracks, probeStreams } from './media-export.js';
 import { createAudioPreview } from './audio-preview.js';
@@ -174,7 +174,7 @@ function syncControls() {
   const tracksReady = state.tracks.length > 0;
   const editingAudio = state.selected?.kind === 'audio';
   const validTiming = elements.captionOffset.validity.valid;
-  const tracksValid = state.tracks.every((track) => validOffset(track.offsetInput) && (track.kind === 'audio' || shiftCues(track.cues, track.offset).length > 0));
+  const tracksValid = state.tracks.every((track) => validOffset(track.offsetInput) && (track.kind === 'audio' || endsAfterZero(track, track.offset)));
   const ready = videoReady && tracksReady && validTiming && tracksValid && typeof Worker === 'function';
   const validating = state.validating.video || state.validating.track;
   const locked = state.processing || state.saving;
@@ -307,8 +307,9 @@ function updateCaption() {
   const active = [];
   for (let index = low - 1; index >= 0 && state.cueEndPrefix[index] > time; index -= 1) {
     const cue = state.shiftedCues[index];
-    if (time < cue.end) active.unshift({ cue, index });
+    if (time < cue.end) active.push({ cue, index });
   }
+  active.reverse();
   const key = active.map(({ index }) => index).join(',');
   if (key !== state.activeCues) {
     state.activeCues = key;
@@ -363,7 +364,8 @@ function audioUnplayable(track) {
 
 async function readSubtitle(file) {
   if (!file.size || file.size > MAX_SUBTITLE_SIZE) throw new Error('Choose a nonempty .srt file up to 5 MB.');
-  return { kind: 'subtitle', cues: parseSRT(decodeSubtitle(await file.arrayBuffer())) };
+  const cues = parseSRT(decodeSubtitle(await file.arrayBuffer()));
+  return { kind: 'subtitle', cues, lastEnd: cues.reduce((end, cue) => Math.max(end, cue.end), 0) };
 }
 
 async function readAudio(file) {
@@ -861,6 +863,7 @@ function updateSettings() {
   markExportChanged();
   state.settings.format = elements.exportFormat.value;
   const track = state.selected;
+  const previewOffset = state.subtitle?.offset;
   if (track) {
     track.language = elements.trackLanguage.value;
     track.title = elements.trackTitle.value.trim() || basenameOf(track.originalName);
@@ -874,7 +877,9 @@ function updateSettings() {
     }
     renderTrackOptions();
   }
-  renderTranscript();
+  // Only a new offset changes the captions; other settings leave the list as it is.
+  if (state.subtitle?.offset !== previewOffset) renderTranscript();
+  else syncControls();
 }
 
 function bindEvents() {

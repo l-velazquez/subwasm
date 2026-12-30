@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeSubtitle, parseSRT, shiftCues, serializeSRT, formatTime } from '../src/subtitles.js';
+import { decodeSubtitle, parseSRT, shiftCues, endsAfterZero, serializeSRT, formatTime } from '../src/subtitles.js';
 
 const source = '1\n00:00:01,500 --> 00:00:03,000\nHello, world.\nA second line.\n\n2\n00:00:04,000 --> 00:00:05,250\nGoodbye.';
 
@@ -73,3 +73,25 @@ test('keeps time labels and export timestamps correct across hour boundaries', (
   assert.equal(formatTime(-1, true), '00:00:00,000');
 });
 
+test('checks only the latest end, yet agrees with shifting every caption', () => {
+  const track = (cues) => ({ cues, lastEnd: Math.max(...cues.map((cue) => cue.end)) });
+  const agree = (cues, offset, expected = shiftCues(cues, offset).length > 0) => {
+    assert.equal(shiftCues(cues, offset).length > 0, expected);
+    assert.equal(endsAfterZero(track(cues), offset), expected, `${JSON.stringify(cues)} at ${offset}`);
+  };
+  // The caption that ends last is not always the one that starts last.
+  const nested = [{ start: 1, end: 9 }, { start: 2, end: 3 }];
+  agree(nested, -8.9, true);
+  agree(nested, -9, false);
+  // Every tenth of a second, with an end just before, on, and just after zero.
+  for (let tenths = 1; tenths <= 6000; tenths += 1) {
+    for (const ms of [-1, 0, 1]) {
+      const end = Math.floor((tenths * 100 + ms) / 1000) + ((tenths * 100 + ms) % 1000) / 1000;
+      agree([{ start: 0, end }], -tenths / 10, ms > 0);
+    }
+  }
+  // Absurd but accepted timestamps, where adding an offset rounds start and end together.
+  const huge = 2 ** 53;
+  agree([{ start: huge - 1, end: huge }], .5, false);
+  agree([{ start: 1, end: 2 }, { start: huge - 1, end: huge }], .5, true);
+});
