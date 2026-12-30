@@ -1,14 +1,34 @@
 // Speaks the @ffmpeg/ffmpeg 0.12 worker protocol, so the package's FFmpeg class
-// can drive it. It differs from the packaged worker in three ways: source files
-// are read ahead, an output file can be mounted on disk, and a reply that cannot
-// be sent is reported as an error instead of leaving the page waiting forever.
+// can drive it. It differs from the packaged worker in four ways: source files
+// are read ahead, an output file can be mounted on disk, progress counts the
+// bytes written to it, and a reply that cannot be sent is reported as an error instead of leaving the page waiting forever.
 import { attachDiskOutput } from './disk-output.js';
-import { DISK_OUTPUT } from './engine-protocol.js';
+import { openDirectOutput } from './direct-output.js';
+import { DIRECT_OUTPUT, DISK_OUTPUT } from './engine-protocol.js';
 import { readAhead } from './source-reader.js';
 
 let core;
 let sources;
 const outputs = new Map();
+
+function reportWrites() {
+  let reported = 0;
+  return (written) => {
+    const now = performance.now();
+    if (now - reported < 250) return;
+    reported = now;
+    self.postMessage({ type: 'PROGRESS', data: { written } });
+  };
+}
+
+async function openDisk({ handle, size }) {
+  const access = await handle.createSyncAccessHandle();
+  // navigator.storage.estimate() can report far less than the real limit, so
+  // ask for the space instead. This throws QuotaExceededError if it is refused.
+  try { access.truncate(size); access.truncate(0); }
+  catch (error) { access.close(); throw error; }
+  return access;
+}
 
 function run(command, { args, timeout = -1 }) {
   core.setTimeout(timeout);
@@ -37,10 +57,10 @@ const handlers = {
   DELETE_FILE({ path }) { core.FS.unlink(path); return true; },
   CREATE_DIR({ path }) { core.FS.mkdir(path); return true; },
   async MOUNT({ fsType, options, mountPoint }) {
-    if (fsType === DISK_OUTPUT) {
-      const access = await options.handle.createSyncAccessHandle();
-      try { outputs.set(mountPoint, attachDiskOutput(core.FS, mountPoint, access)); }
-      catch (error) { access.close(); throw error; }
+    if (fsType === DISK_OUTPUT || fsType === DIRECT_OUTPUT) {
+      const access = await (fsType === DIRECT_OUTPUT ? openDirectOutput : openDisk)(options);
+      try { outputs.set(mountPoint, attachDiskOutput(core.FS, mountPoint, access, reportWrites())); }
+      catch (error) { void access.close(); throw error; }
       return true;
     }
     const filesystem = core.FS.filesystems[fsType];
@@ -48,12 +68,12 @@ const handlers = {
     core.FS.mount(filesystem, options, mountPoint);
     return true;
   },
-  UNMOUNT({ mountPoint }) {
+  async UNMOUNT({ mountPoint }) {
     const output = outputs.get(mountPoint);
     if (!output) { core.FS.unmount(mountPoint); sources?.clear(); return true; }
     outputs.delete(mountPoint);
     core.FS.unlink(mountPoint);
-    output.close();
+    await output.close();
     return true;
   },
 };
