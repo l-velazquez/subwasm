@@ -201,6 +201,11 @@ video:focus-visible { outline-color: white; outline-offset: -3px; }
 .transport button:enabled:hover, #cancel-button:hover { color: white; background: #ffffff30; }
 .transport svg { width: 22px; height: 22px; stroke-width: 2; }
 #play svg { width: 20px; height: 20px; }
+#play { position: relative; }
+/* The delay keeps the ring from flashing on a fast connection. */
+#play.loading::after { content: ''; position: absolute; inset: 1px; border: 2px solid #ffffff40; border-top-color: white; border-radius: 50%; animation: spin .8s linear infinite, appear .15s .3s backwards; }
+@keyframes spin { to { transform: rotate(1turn); } }
+@keyframes appear { from { opacity: 0; } }
 #cc[aria-pressed="false"] { opacity: .58; }
 #cc[aria-pressed="true"] rect { fill: white; }
 #cc[aria-pressed="true"] path { stroke: #171728; }
@@ -480,4 +485,5 @@ dialog p, #format-help { font-size: 15px; line-height: 1.55; color: var(--second
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
+  #play.loading::after { animation-duration: 3s, .15s; }
 }
