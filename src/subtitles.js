@@ -17,11 +17,27 @@ function parseTimestamp(value) {
   return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number(match[4]) / 1000;
 }
 
+// Coordinates may follow the times, but not a line separator inside them. Checking that
+// apart from the match avoids quadratic backtracking on a damaged line.
+function parseTiming(line = '') {
+  const timing = line.trim();
+  const match = timing.match(/^(\S+)\s*-->\s*(\S+)/);
+  return match && !/[\u2028\u2029]/.test(timing.slice(match[0].length).trimStart()) ? match : null;
+}
+
+// Openers after the last closer cannot match, yet each would scan to the end of the
+// caption. Leaving that tail out keeps a damaged file from freezing the page.
+function removePairs(value, closer, pattern) {
+  const end = value.lastIndexOf(closer) + 1;
+  if (!end) return value;
+  return value.slice(0, end).replace(pattern, '') + value.slice(end);
+}
+
 function plainText(value) {
   // SubRip styling and ASS overrides are removed so preview and added language tracks use
   // the same safe, plain text. Nothing from a subtitle is inserted as HTML.
   const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-  return value.replace(/<[^>]*>/g, '').replace(/\{[^}]*\}/g, '')
+  return removePairs(removePairs(value, '>', /<[^>]*>/g), '}', /\{[^}]*\}/g)
     .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity, key) => {
       if (!key.startsWith('#')) return entities[key.toLowerCase()] ?? entity;
       const code = key.toLowerCase().startsWith('#x') ? parseInt(key.slice(2), 16) : Number(key.slice(1));
@@ -36,7 +52,7 @@ export function parseSRT(text) {
   const cues = blocks.map((block, index) => {
     const lines = block.split('\n');
     const timingIndex = /^\d+\s*$/.test(lines[0]) ? 1 : 0;
-    const timing = lines[timingIndex]?.trim().match(/^(\S+)\s*-->\s*(\S+)(?:\s+.*)?$/);
+    const timing = parseTiming(lines[timingIndex]);
     const start = timing ? parseTimestamp(timing[1]) : null;
     const end = timing ? parseTimestamp(timing[2]) : null;
     const caption = plainText(lines.slice(timingIndex + 1).join('\n'));

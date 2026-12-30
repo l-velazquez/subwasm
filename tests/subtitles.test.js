@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { decodeSubtitle, parseSRT, shiftCues, endsAfterZero, serializeSRT, formatTime } from '../src/subtitles.js';
 
 const source = '1\n00:00:01,500 --> 00:00:03,000\nHello, world.\nA second line.\n\n2\n00:00:04,000 --> 00:00:05,250\nGoodbye.';
@@ -94,4 +95,41 @@ test('checks only the latest end, yet agrees with shifting every caption', () =>
   const huge = 2 ** 53;
   agree([{ start: huge - 1, end: huge }], .5, false);
   agree([{ start: 1, end: 2 }, { start: huge - 1, end: huge }], .5, true);
+});
+
+test('keeps unmatched brackets and still removes the tags around them', () => {
+  const caption = (text) => parseSRT(`1\n00:00:01,000 --> 00:00:02,000\n${text}`)[0].text;
+  assert.equal(caption('I <3 you'), 'I <3 you');
+  assert.equal(caption('<i>a</i> < b {c'), 'a < b {c');
+  assert.equal(caption('a > b } <c {\\an8}d'), 'a > b } <c d');
+  assert.equal(caption('{<}>x'), '{x');
+});
+
+test('accepts coordinates after the times but not a line separator inside them', () => {
+  const parse = (rest) => parseSRT(`1\n00:00:01,000 --> 00:00:02,000${rest}\nHi`);
+  assert.equal(parse(' X1:40 X2:600').length, 1);
+  assert.equal(parse(' \u2028 X1:40').length, 1);
+  assert.throws(() => parse(' X1:40\u2028X2:600'), /Caption 1/);
+});
+
+// At the 5 MB limit each of these takes minutes if parsing is quadratic and well under a
+// second if it is linear, so the generous limit still fails on a regression. A child
+// process is needed because a frozen parser cannot be interrupted from its own thread.
+test('parses damaged files at the size limit without freezing', () => {
+  const run = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import { MAX_SUBTITLE_SIZE, parseSRT } from ${JSON.stringify(new URL('../src/subtitles.js', import.meta.url).href)};
+    const timing = '1\\n00:00:01,000 --> 00:00:02,000';
+    const fill = (text) => text.repeat((MAX_SUBTITLE_SIZE - 100) / text.length);
+    for (const text of ['<', '{', '{<', 'a << b;\\n']) {
+      const caption = fill(text).trim();
+      if (parseSRT(timing + '\\n' + caption)[0].text !== caption) throw new Error('Changed ' + text);
+    }
+    for (const line of [timing + fill(' ') + 'x\\u2028y', '1\\n' + fill('-->') + ' x\\u2028y']) {
+      let message = '';
+      try { parseSRT(line + '\\nHi'); } catch (error) { message = error.message; }
+      if (!message.startsWith('Caption 1 ')) throw new Error('Accepted a damaged timing line');
+    }
+  `], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 0, run.stderr);
 });
