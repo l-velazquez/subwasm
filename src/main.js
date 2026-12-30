@@ -2,6 +2,7 @@ import '@fontsource-variable/dm-sans/wght.css';
 import './style.css';
 import { bindPlayer } from './player.js';
 import sampleSrt from './sunset.en.srt?raw';
+import { SAMPLE } from './sample.js';
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
 import engineWorkerURL from './engine-worker.js?worker&url';
 import { DISK_OUTPUT } from './engine-protocol.js';
@@ -14,6 +15,7 @@ import { createAudioPreview } from './audio-preview.js';
 
 const sampleURL = `${import.meta.env.BASE_URL}demo/sunset.mp4`;
 const sampleCues = parseSRT(sampleSrt);
+const SAMPLE_ERROR = 'The sample couldn’t load. Check your connection and try again, or add your own files.';
 const CORE_VERSION = '0.12.10';
 const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ac3', '.eac3', '.ec3', '.dts', '.opus', '.ogg', '.oga', '.mka', '.aif', '.aiff', '.wma'];
 const MEMORY_FALLBACK_LIMIT = 512 * 1024 * 1024;
@@ -154,8 +156,13 @@ function loadSourcePreview() {
   elements.videoDetails.textContent = '';
   if (state.previewURL) URL.revokeObjectURL(state.previewURL);
   state.previewURL = state.video ? URL.createObjectURL(state.video.file) : null;
-  video.poster = state.video ? '' : `${import.meta.env.BASE_URL}demo/sunset.jpg`;
+  video.poster = state.video ? '' : `${import.meta.env.BASE_URL}demo/sunset.webp`;
   video.src = state.previewURL || sampleURL;
+  // Most visitors bring their own video, so the sample waits until it is played.
+  // Set this after the source, or choosing a video would first load the sample.
+  video.preload = state.video ? 'metadata' : 'none';
+  // Before a video loads, this sets where it will start.
+  video.currentTime = state.video ? 0 : SAMPLE.start;
   state.activeCues = null;
   updateCaption();
 }
@@ -197,6 +204,7 @@ function syncControls() {
   elements.processButton.disabled = !ready || state.processing || state.demoLoading || state.saving || validating;
   elements.processButtonLabel.textContent = state.processing ? 'Exporting…' : validating ? 'Checking files…' : 'Export video';
   elements.processHint.textContent = state.processing ? 'Keep this tab open while your video exports.'
+    : state.demoLoading ? 'You can export when the sample video finishes loading.'
     : !videoReady || !tracksReady ? 'Add a video and at least one subtitle or audio file to export.'
     : !validTiming || !tracksValid ? 'Check the timing of each track. At least one caption per subtitle track must end after time zero.'
     : 'Export all added tracks with the original video and audio.';
@@ -276,10 +284,11 @@ function renderCaptionRows() {
 function positionCaption() {
   const video = elements.videoPreview;
   const stage = elements.previewStage;
-  if (!video.videoWidth || !video.videoHeight) return;
-  const ratio = Math.min(stage.clientWidth / video.videoWidth, stage.clientHeight / video.videoHeight);
-  const width = video.videoWidth * ratio;
-  const height = video.videoHeight * ratio;
+  const source = state.video ? { width: video.videoWidth, height: video.videoHeight } : SAMPLE;
+  if (!source.width || !source.height) return;
+  const ratio = Math.min(stage.clientWidth / source.width, stage.clientHeight / source.height);
+  const width = source.width * ratio;
+  const height = source.height * ratio;
   Object.assign(elements.captionLayer.style, {
     left: `${(stage.clientWidth - width) / 2}px`, top: `${(stage.clientHeight - height) / 2}px`,
     width: `${width}px`, height: `${height}px`,
@@ -290,7 +299,7 @@ function positionCaption() {
 function updateCaption() {
   const captionsOn = elements.cc.getAttribute('aria-pressed') === 'true';
   if (!state.video) {
-    const time = elements.videoPreview.readyState ? elements.videoPreview.currentTime : 3;
+    const time = elements.videoPreview.currentTime;
     const cue = sampleCues.find((cue) => cue.start <= time && cue.end > time);
     if (elements.captionText.textContent !== (cue?.text || '')) elements.captionText.textContent = cue?.text || '';
     elements.captionLayer.hidden = !cue || !captionsOn || !elements.previewError.hidden;
@@ -834,26 +843,49 @@ async function loadDemo() {
   const token = ++state.demoToken;
   state.demoLoading = true;
   elements.demoLabel.textContent = 'Loading sample…';
+  elements.toast.hidden = true;
   syncControls();
   try {
-    const response = await fetch(sampleURL);
-    if (!response.ok) throw new Error('The sample couldn’t load. Try adding your own files.');
-    const blob = await response.blob();
-    if (state.demoToken !== token) return;
-    const start = elements.videoPreview.currentTime || 3;
-    await selectFile('video', new File([blob], 'sunset.mp4', { type: 'video/mp4' }));
-    if (state.demoToken !== token) return;
+    // The captions come with the page, so they can be explored while the video downloads.
     await selectFile('track', new File([sampleSrt], 'English.srt', { type: 'application/x-subrip' }));
+    if (state.demoToken !== token) return;
+    setStatus('The captions are ready. The sample video is still loading.');
+    if (keyboard) elements.trackSelect.focus({ preventScroll: true });
+    document.getElementById('workbench').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    const blob = await downloadSample();
+    if (state.demoToken !== token) return;
+    const start = elements.videoPreview.currentTime;
+    await selectFile('video', new File([blob], 'sunset.mp4', { type: 'video/mp4' }));
     if (state.demoToken !== token) return;
     elements.videoPreview.currentTime = start;
     setStatus('Sample loaded. Select a caption to preview it, or export the eight-second video.');
-    if (keyboard) elements.trackSelect.focus({ preventScroll: true });
-    document.getElementById('workbench').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   } catch (error) {
-    if (state.demoToken === token) showToast(error.message);
+    if (state.demoToken !== token) return;
+    // Without its video the sample is no use. Remove it so it can be tried again.
+    state.tracks = [];
+    renderTrackOptions(); selectTrack(null);
+    showToast(error.message); setStatus(error.message, 'error');
   } finally {
-    if (state.demoToken === token) { state.demoLoading = false; elements.demoLabel.textContent = 'Try a sample'; syncControls(); }
+    if (state.demoToken === token) {
+      state.demoLoading = false;
+      elements.demoLabel.textContent = 'Try a sample';
+      syncControls();
+      // Keyboard focus may have been in the editor that just closed.
+      if (keyboard && !state.video && !document.activeElement?.offsetParent) elements.demoButton.focus({ preventScroll: true });
+    }
   }
+}
+
+async function downloadSample() {
+  try {
+    const response = await fetch(sampleURL);
+    if (response.ok) {
+      const blob = await response.blob();
+      // Some servers end a broken download as if it were complete.
+      if (blob.size === SAMPLE.size) return blob;
+    }
+  } catch { /* The connection failed before or during the download. */ }
+  throw new Error(SAMPLE_ERROR);
 }
 
 function updateSettings() {
@@ -878,7 +910,8 @@ function updateSettings() {
 }
 
 function bindEvents() {
-  player = bindPlayer(elements, showToast);
+  player = bindPlayer(elements, () => state.video ? elements.videoPreview.duration : SAMPLE.duration,
+    () => showToast(state.video ? 'This browser can’t play the preview.' : SAMPLE_ERROR));
   audioPreview = createAudioPreview(elements.videoPreview, elements.audioPreview, audioUnplayable);
   bindTheme();
   document.getElementById('how-button').addEventListener('click', () => document.getElementById('help-dialog').showModal());
@@ -931,12 +964,13 @@ function bindEvents() {
   elements.videoPreview.addEventListener('loadedmetadata', () => {
     elements.previewError.hidden = true;
     const video = elements.videoPreview;
-    if (!state.video) video.currentTime = 3;
     elements.videoDetails.textContent = `${video.videoWidth} × ${video.videoHeight} · ${formatTime(video.duration)}`;
     updateCaption();
     positionCaption();
   });
   elements.videoPreview.addEventListener('error', () => {
+    // A failed sample goes back to its poster, ready to be played again.
+    if (!state.video) { loadSourcePreview(); showToast(SAMPLE_ERROR); return; }
     elements.previewError.hidden = false;
     elements.player.hidden = true;
     updateCaption();

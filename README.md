@@ -19,7 +19,7 @@ npm ci
 npm run dev
 ```
 
-Open the local Vite URL in a Chromium-based browser. Play the eight-second preview or select **Try a sample** to load its video and three English captions into the editor. You can also add your own files directly.
+Open the local Vite URL in a Chromium-based browser. Play the eight-second preview or select **Try a sample** to load its three English captions and video into the editor. The captions appear at once; the sample video (1.1 MB) downloads only when you play it, move its seek bar, or select **Try a sample**. You can also add your own files directly.
 
 1. Add a video, then `.srt` subtitles, audio files, or both, using the pickers or drag and drop. Adding more files appends tracks instead of replacing earlier ones.
 2. Select each added track, choose its language, give it a label, and adjust its timing independently. Search the full caption track, select a line to seek, and toggle preview subtitles on or off. Selecting a track for preview does not remove any other tracks from export.
@@ -97,7 +97,7 @@ Open `/subwasm/` on the preview server. The Vite dev and preview servers add cro
 
 ## Assets
 
-The [sample video](public/demo/sunset.mp4) and its [poster](public/demo/sunset.jpg) use an original illustration created with the built-in image generator. The sample includes a synthesized soundtrack and [English subtitles](src/sunset.en.srt). DM Sans is served locally through Fontsource. Noto Sans Regular is distributed under the SIL Open Font License; see `public/fonts/LICENSE` and the [Noto font repository](https://github.com/notofonts/noto-fonts).
+The [sample video](public/demo/sunset.mp4) and its [poster](public/demo/sunset.jpg) (served as a smaller [WebP copy](public/demo/sunset.webp)) use an original illustration created with the built-in image generator. The sample includes a synthesized soundtrack and [English subtitles](src/sunset.en.srt). DM Sans is served locally through Fontsource. Noto Sans Regular is distributed under the SIL Open Font License; see `public/fonts/LICENSE` and the [Noto font repository](https://github.com/notofonts/noto-fonts).
 
 <details>
 <summary>Sample illustration prompt</summary>
